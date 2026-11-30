@@ -419,18 +419,25 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
   const plan = athleteId ? plans[athleteId] : null;
   const isMine = (m) => m.author === role;
 
-  // Mark what's on screen as read.
-  const visibleList = !athleteId ? [] : threadKey ? (data.threads[threadKey] || []) : data.general;
-  const unreadIds = unreadFor(visibleList, role).map(m => m.id).join(",");
+  // v50: one conversation per athlete. Every message shows as a message;
+  // messages about an exercise sit under a heading naming the exercise and
+  // day. threadKey = the exercise the composer is replying about (null = general).
+  const allMsgs = athleteId ? sortMsgs([...data.general, ...Object.values(data.threads).flat()]) : [];
+  const unreadIds = unreadFor(allMsgs, role).map(m => m.id).join(",");
   useEffect(() => {
     if (!athleteId || !unreadIds) return;
     onMarkRead(unreadIds.split(","));
-  }, [athleteId, threadKey, unreadIds]);
-  // Keep the newest message in view.
+  }, [athleteId, unreadIds]);
+  // Scroll to the exercise being replied about, else to the newest message.
   useEffect(() => {
     const el = scrollRef.current; if (!el || !athleteId) return;
+    if (threadKey) {
+      const hits = el.querySelectorAll(`[data-ex="${String(threadKey).replace(/"/g, "")}"]`);
+      const t = hits[hits.length - 1];
+      if (t) { t.scrollIntoView({ block: "end" }); return; }
+    }
     el.scrollTop = el.scrollHeight;
-  }, [athleteId, threadKey, visibleList.length]);
+  }, [athleteId, threadKey, allMsgs.length]);
 
   const sheet = {
     background: C.gray, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", overflow: "hidden",
@@ -441,17 +448,7 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
 
   // ── header ──
   let title = "Messages", subtitle = null, back = null, right = null;
-  if (athleteId && threadKey) {
-    const lbl = threadLabel(plan, data.threads[threadKey] || [], view.hint);
-    title = `💬 ${lbl.name}`; subtitle = lbl.where || null;
-    back = () => setView({ athleteId, threadKey: null });
-    if (role === "coach") {
-      const list = data.threads[threadKey] || [];
-      const lastAth = [...list].reverse().find(m => m.author === "athlete");
-      if (needsReply(list)) right = <button type="button" onClick={() => onMarkDone(athleteId, threadKey, true)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap" }}>✓ Mark done</button>;
-      else if (lastAth?.done && list[list.length - 1]?.author === "athlete") right = <button type="button" onClick={() => onMarkDone(athleteId, threadKey, false)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: "none", background: "none", color: C.muted, cursor: "pointer", whiteSpace: "nowrap" }}>Done · undo</button>;
-    }
-  } else if (athleteId) {
+  if (athleteId) {
     title = role === "coach" ? (athlete?.name || "Athlete") : "Messages with Coach";
     if (role === "coach") back = () => setView({ athleteId: null, threadKey: null });
     if (role === "coach" && needsReply(data.general)) right = <button type="button" onClick={() => onMarkDone(athleteId, "general", true)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap" }}>✓ Mark done</button>;
@@ -497,58 +494,72 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
         ))}
       </div>
     );
-  } else if (threadKey) {
-    const list = data.threads[threadKey] || [];
-    const lastMineIdx = list.map(isMine).lastIndexOf(true);
-    body = (
-      <div style={{ padding: "8px 14px" }}>
-        {list.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No messages yet — start the conversation.</div>}
-        {list.map((m, i) => <MessageBubble key={m.id} m={m} mine={isMine(m)} role={role} showReceipt={i === lastMineIdx && m.kind !== "note"} />)}
-      </div>
-    );
   } else {
-    // chat timeline: general bubbles + exercise thread cards, by latest activity
-    const items = [
-      ...data.general.map(m => ({ t: String(msgTime(m)), m })),
-      ...Object.entries(data.threads).map(([exId, list]) => ({ t: String(msgTime(list[list.length - 1])), exId, list })),
-    ].sort((x, y) => x.t.localeCompare(y.t));
-    const lastMineGeneral = data.general.map(isMine).lastIndexOf(true);
+    const groups = [];
+    allMsgs.forEach(m => {
+      const key = m.exercise_id || "general";
+      const g = groups[groups.length - 1];
+      if (g && g.key === key) g.msgs.push(m); else groups.push({ key, msgs: [m] });
+    });
+    // replying about an exercise that has no messages yet: show its heading
+    if (threadKey && !data.threads[threadKey]) groups.push({ key: threadKey, msgs: [], empty: true });
+    const lastMineId = [...allMsgs].reverse().find(m => isMine(m) && m.kind !== "note")?.id;
+    const doneBtn = { ...mono, fontSize: 10, padding: "4px 9px", borderRadius: 6, border: `1px solid ${C.border}`, background: C.gray, color: C.white, cursor: "pointer", whiteSpace: "nowrap", touchAction: "manipulation" };
     body = (
-      <div style={{ padding: "8px 14px" }}>
-        {items.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No messages yet — say hi 👋</div>}
-        {items.map(it => {
-          if (it.m) return <MessageBubble key={it.m.id} m={it.m} mine={isMine(it.m)} role={role} showReceipt={data.general.indexOf(it.m) === lastMineGeneral} />;
-          const lbl = threadLabel(plan, it.list);
-          const last = it.list[it.list.length - 1];
-          const unread = unreadFor(it.list, role).length;
-          const waiting = role === "coach" && needsReply(it.list);
+      <div style={{ padding: "8px 12px 14px" }}>
+        {groups.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No messages yet — say hi 👋</div>}
+        {groups.map((g, gi) => {
+          const bubbles = g.msgs.map(m => <MessageBubble key={m.id} m={m} mine={isMine(m)} role={role} showReceipt={m.id === lastMineId} />);
+          if (g.key === "general") {
+            return (
+              <div key={"g" + gi}>
+                {gi > 0 && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 1, textAlign: "center", margin: "14px 0 4px" }}>General</div>}
+                {bubbles}
+              </div>
+            );
+          }
+          const thread = data.threads[g.key] || [];
+          const lbl = threadLabel(plan, thread, g.key === threadKey ? view.hint : null);
+          const isLatestGroup = thread.length && g.msgs.includes(thread[thread.length - 1]);
+          const waiting = role === "coach" && isLatestGroup && needsReply(thread);
+          const lastAth = [...thread].reverse().find(m => m.author === "athlete");
+          const showUndo = role === "coach" && isLatestGroup && !waiting && lastAth?.done && thread[thread.length - 1]?.author === "athlete";
+          const active = threadKey === g.key;
           return (
-            <button key={"t" + it.exId} type="button" onClick={() => setView({ athleteId, threadKey: it.exId })}
-              style={{ width: "100%", textAlign: "left", margin: "8px 0", padding: "10px 12px", borderRadius: 10, cursor: "pointer", background: C.black, border: `1px solid ${unread ? C.orange : C.border}`, borderLeft: `3px solid ${C.purple}`, display: "block", touchAction: "manipulation" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
-                <span style={{ fontSize: 13, fontWeight: 600, color: C.white }}>💬 {lbl.name}</span>
-                <span style={{ ...mono, fontSize: 9, color: C.muted, whiteSpace: "nowrap" }}>{fmtCommentTime(msgTime(last))}</span>
+            <div key={"e" + gi} data-ex={g.key} style={{ margin: "12px 0", padding: "10px 10px 6px", borderRadius: 10, background: C.black, border: `1px solid ${active ? C.purple : C.border}`, borderLeft: `3px solid ${C.purple}` }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, paddingBottom: 6, borderBottom: `1px solid ${C.border}`, marginBottom: 2 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: C.white }}>💬 {lbl.name}</div>
+                  {lbl.where && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 0.8, marginTop: 2 }}>{lbl.where}</div>}
+                </div>
+                {waiting && <span style={{ ...mono, fontSize: 9, padding: "2px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff", whiteSpace: "nowrap", alignSelf: "center" }}>Needs reply</span>}
+                {waiting && <button type="button" onClick={() => onMarkDone(athleteId, g.key, true)} style={doneBtn}>✓ Done</button>}
+                {showUndo && <button type="button" onClick={() => onMarkDone(athleteId, g.key, false)} style={{ ...doneBtn, border: "none", background: "none", color: C.muted }}>Done · undo</button>}
+                {!active && <button type="button" onClick={() => setView({ athleteId, threadKey: g.key })} style={{ ...doneBtn, color: C.purple }}>Reply</button>}
               </div>
-              {lbl.where && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 0.8, marginTop: 2 }}>{lbl.where}</div>}
-              <div style={{ fontSize: 12, color: C.muted, marginTop: 5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {last.author === role ? "You: " : (last.author === "coach" ? "Coach: " : "")}{last.body}
-              </div>
-              <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center" }}>
-                <span style={{ ...mono, fontSize: 9, color: C.purple }}>{it.list.length} message{it.list.length === 1 ? "" : "s"} ›</span>
-                {unread > 0 && <span style={{ ...mono, fontSize: 9, padding: "1px 6px", borderRadius: 4, background: C.orange, color: "#fff" }}>{unread} new</span>}
-                {waiting && <span style={{ ...mono, fontSize: 9, padding: "1px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff" }}>Needs reply</span>}
-              </div>
-            </button>
+              {g.empty ? <div style={{ ...mono, fontSize: 11, color: C.muted, padding: "8px 2px" }}>No messages about this yet — write one below.</div> : bubbles}
+            </div>
           );
         })}
       </div>
     );
   }
 
+  const replyLbl = athleteId && threadKey ? threadLabel(plan, data.threads[threadKey] || [], view.hint) : null;
   const composer = athleteId ? (
-    <MessageComposer key={athleteId + "|" + (threadKey || "")} mobile={mobile}
-      placeholder={threadKey ? "Reply…" : (role === "coach" ? `Message ${athlete?.name?.split(" ")[0] || "athlete"}…` : "Message your coach…")}
-      onSend={(body) => onSend(athleteId, threadKey || null, body)} />
+    <div style={{ flexShrink: 0 }}>
+      {replyLbl && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 12px", borderTop: `1px solid ${C.border}`, background: C.gray2 }}>
+          <div style={{ flex: 1, minWidth: 0, ...mono, fontSize: 10, color: C.purple, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            Replying about 💬 {replyLbl.name}{replyLbl.where ? ` · ${replyLbl.where}` : ""}
+          </div>
+          <button type="button" onClick={() => setView({ athleteId, threadKey: null })} aria-label="Stop replying about this exercise" style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 14, padding: "0 4px", touchAction: "manipulation" }}>✕</button>
+        </div>
+      )}
+      <MessageComposer key={athleteId + "|" + (threadKey || "")} mobile={mobile}
+        placeholder={threadKey ? `Reply about ${replyLbl?.name || "this exercise"}…` : (role === "coach" ? `Message ${athlete?.name?.split(" ")[0] || "athlete"}…` : "Message your coach…")}
+        onSend={(body) => onSend(athleteId, threadKey || null, body)} />
+    </div>
   ) : null;
 
   return ReactDOM.createPortal(
