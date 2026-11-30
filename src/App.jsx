@@ -283,6 +283,294 @@ function getVideoMeta(url) {
 const mono = { fontFamily: "'Plus Jakarta Sans', sans-serif", fontWeight: 600, letterSpacing: 0.2 };
 const bebas = { fontFamily: "'Fraunces', serif", fontWeight: 700 };
 
+// ── v49: MESSAGES ─────────────────────────────────────────────────────────────
+// One chat per athlete (coach ↔ athlete). Exercise comments are threads inside
+// it (exercise_id set); general chat has exercise_id = null. The card's
+// "Add a note" is the athlete's training note: one per exercise, kind='note',
+// upserted server-side. Table: messages (see supabase/messages.sql).
+async function dbGetMessages(athleteIds) {
+  let q = sb.from("messages").select("*").order("created_at", { ascending: true });
+  if (athleteIds) q = q.in("athlete_id", athleteIds);
+  const { data, error } = await q;
+  if (error) throw error;
+  return data || [];
+}
+async function dbInsertMessage(row) {
+  const { error } = await sb.from("messages").insert(row);
+  if (error) throw error;
+}
+async function dbMarkMessagesRead(ids, role) {
+  if (!ids.length) return;
+  const { error } = await sb.from("messages").update(role === "coach" ? { read_by_coach: true } : { read_by_athlete: true }).in("id", ids);
+  if (error) console.warn("[messages] mark read failed:", error);
+}
+async function dbMarkThreadDone(athleteId, exerciseId, done) {
+  let q = sb.from("messages").update({ done }).eq("athlete_id", athleteId).eq("author", "athlete");
+  q = exerciseId ? q.eq("exercise_id", exerciseId) : q.is("exercise_id", null);
+  const { error } = await q;
+  if (error) console.warn("[messages] mark done failed:", error);
+}
+// The note field saves on every keystroke; send the latest text once typing pauses.
+const _noteMsgTimers = {};
+function queueNoteMessage({ athleteId, exerciseId, week, day, name, body }) {
+  const k = athleteId + "|" + exerciseId;
+  clearTimeout(_noteMsgTimers[k]);
+  _noteMsgTimers[k] = setTimeout(async () => {
+    const { error } = await sb.rpc("messages_upsert_note", {
+      p_athlete_id: athleteId, p_exercise_id: exerciseId, p_plan_week: week, p_plan_day: day,
+      p_exercise_name: name || null, p_body: body || "",
+    });
+    if (error) console.warn("[messages] note save failed:", error);
+  }, 1200);
+}
+function newMsgId() {
+  try { if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
+}
+const msgTime = (m) => m.edited_at && m.kind === "note" ? m.edited_at : m.created_at;
+const sortMsgs = (list) => [...list].sort((a, b) => String(msgTime(a)).localeCompare(String(msgTime(b))));
+// { [athleteId]: { general: [...], threads: { [exerciseId]: [...] } } }, each list time-sorted
+function groupMessages(messages) {
+  const out = {};
+  (messages || []).forEach(m => {
+    const a = out[m.athlete_id] || (out[m.athlete_id] = { general: [], threads: {} });
+    if (m.exercise_id) (a.threads[m.exercise_id] = a.threads[m.exercise_id] || []).push(m);
+    else a.general.push(m);
+  });
+  Object.values(out).forEach(a => {
+    a.general = sortMsgs(a.general);
+    Object.keys(a.threads).forEach(k => { a.threads[k] = sortMsgs(a.threads[k]); });
+  });
+  return out;
+}
+// Needs a coach reply: the athlete spoke last and the coach hasn't marked it done.
+const needsReply = (list) => { const last = list[list.length - 1]; return !!last && last.author === "athlete" && !last.done; };
+const unreadFor = (list, role) => list.filter(m => role === "coach" ? (m.author === "athlete" && !m.read_by_coach) : (m.author === "coach" && !m.read_by_athlete));
+function threadLabel(plan, list, hint) {
+  const withLoc = [...list].reverse().find(m => m.plan_week != null) || (hint && hint.week != null ? { plan_week: hint.week, plan_day: hint.day } : null);
+  const name = [...list].reverse().find(m => m.exercise_name)?.exercise_name
+    || (withLoc && list[0] && findPlanExercise(plan, withLoc.plan_week, withLoc.plan_day, list[0].exercise_id)?.text)
+    || hint?.name
+    || "Removed exercise";
+  let where = "";
+  if (withLoc) {
+    const wk = plan?.weeks?.[withLoc.plan_week];
+    where = `${wk?.label || `Week ${withLoc.plan_week + 1}`} · ${wk?.days?.[withLoc.plan_day]?.label || `Day ${withLoc.plan_day + 1}`}`;
+  }
+  return { name, where };
+}
+
+function MessageBubble({ m, mine, role, showReceipt }) {
+  const isNote = m.kind === "note";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", margin: "6px 0" }}>
+      <div style={{
+        maxWidth: "82%", padding: "9px 12px", borderRadius: 14,
+        borderBottomRightRadius: mine ? 4 : 14, borderBottomLeftRadius: mine ? 14 : 4,
+        background: mine ? C.orange : C.gray2, color: mine ? "#fff" : C.white,
+        border: mine ? "none" : `1px solid ${C.border}`, fontSize: 14, lineHeight: 1.45, whiteSpace: "pre-wrap", wordBreak: "break-word",
+      }}>
+        {isNote && <div style={{ ...mono, fontSize: 9, letterSpacing: 1, textTransform: "uppercase", opacity: 0.75, marginBottom: 3 }}>📝 Training note</div>}
+        {m.body}
+      </div>
+      <div style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 3, padding: "0 4px" }}>
+        {fmtCommentTime(msgTime(m))}{m.edited_at && isNote ? " · edited" : ""}
+        {showReceipt && (role === "coach" ? (m.read_by_athlete ? " · ✓ Seen" : " · Not seen yet") : (m.read_by_coach ? " · ✓ Seen" : ""))}
+      </div>
+    </div>
+  );
+}
+
+function MessageComposer({ onSend, placeholder, mobile }) {
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const send = async () => {
+    const body = text.trim();
+    if (!body || sending) return;
+    setSending(true);
+    try { await onSend(body); setText(""); }
+    catch (e) { alert("Message not sent — check your connection and try again."); }
+    setSending(false);
+  };
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "flex-end", padding: "10px 12px", paddingBottom: mobile ? "calc(10px + env(safe-area-inset-bottom, 0px))" : 10, borderTop: `1px solid ${C.border}`, background: C.gray, flexShrink: 0 }}>
+      <textarea value={text} onChange={e => setText(e.target.value)} placeholder={placeholder} rows={1}
+        onKeyDown={e => { if (!mobile && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+        style={{ flex: 1, resize: "none", maxHeight: 120, minHeight: 40, background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 18, padding: "10px 14px", color: C.white, fontSize: mobile ? 16 : 14, outline: "none", fontFamily: "inherit", boxSizing: "border-box" }}
+        onInput={e => { e.target.style.height = "auto"; e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px"; }} />
+      <button type="button" onClick={send} disabled={!text.trim() || sending}
+        style={{ ...mono, fontSize: 12, height: 40, padding: "0 16px", borderRadius: 20, border: "none", background: text.trim() ? C.orange : C.gray3, color: text.trim() ? "#fff" : C.muted, cursor: text.trim() ? "pointer" : "default", flexShrink: 0, touchAction: "manipulation" }}>
+        {sending ? "…" : "Send"}
+      </button>
+    </div>
+  );
+}
+
+// Overlay used by both roles. Coach: athlete list → chat → thread.
+// Athlete: their chat → thread. View is controlled by the parent so other
+// parts of the app (cards, banners, roster) can deep-link into it.
+function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView, onClose, onSend, onMarkRead, onMarkDone }) {
+  const grouped = React.useMemo(() => groupMessages(messages), [messages]);
+  const [filter, setFilter] = useState("all");
+  const scrollRef = React.useRef(null);
+  const { athleteId, threadKey } = view;
+  const athlete = athletes.find(a => a.id === athleteId);
+  const data = (athleteId && grouped[athleteId]) || { general: [], threads: {} };
+  const plan = athleteId ? plans[athleteId] : null;
+  const isMine = (m) => m.author === role;
+
+  // Mark what's on screen as read.
+  const visibleList = !athleteId ? [] : threadKey ? (data.threads[threadKey] || []) : data.general;
+  const unreadIds = unreadFor(visibleList, role).map(m => m.id).join(",");
+  useEffect(() => {
+    if (!athleteId || !unreadIds) return;
+    onMarkRead(unreadIds.split(","));
+  }, [athleteId, threadKey, unreadIds]);
+  // Keep the newest message in view.
+  useEffect(() => {
+    const el = scrollRef.current; if (!el || !athleteId) return;
+    el.scrollTop = el.scrollHeight;
+  }, [athleteId, threadKey, visibleList.length]);
+
+  const sheet = {
+    background: C.gray, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", overflow: "hidden",
+    width: "100%", maxWidth: mobile ? "none" : 640, height: mobile ? "92dvh" : "85vh",
+    borderRadius: mobile ? "14px 14px 0 0" : 12,
+  };
+  const iconBtn = { background: "none", border: "none", color: C.muted, fontSize: 20, cursor: "pointer", padding: "4px 8px", lineHeight: 1, touchAction: "manipulation" };
+
+  // ── header ──
+  let title = "Messages", subtitle = null, back = null, right = null;
+  if (athleteId && threadKey) {
+    const lbl = threadLabel(plan, data.threads[threadKey] || [], view.hint);
+    title = `💬 ${lbl.name}`; subtitle = lbl.where || null;
+    back = () => setView({ athleteId, threadKey: null });
+    if (role === "coach") {
+      const list = data.threads[threadKey] || [];
+      const lastAth = [...list].reverse().find(m => m.author === "athlete");
+      if (needsReply(list)) right = <button type="button" onClick={() => onMarkDone(athleteId, threadKey, true)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap" }}>✓ Mark done</button>;
+      else if (lastAth?.done && list[list.length - 1]?.author === "athlete") right = <button type="button" onClick={() => onMarkDone(athleteId, threadKey, false)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: "none", background: "none", color: C.muted, cursor: "pointer", whiteSpace: "nowrap" }}>Done · undo</button>;
+    }
+  } else if (athleteId) {
+    title = role === "coach" ? (athlete?.name || "Athlete") : "Messages with Coach";
+    if (role === "coach") back = () => setView({ athleteId: null, threadKey: null });
+    if (role === "coach" && needsReply(data.general)) right = <button type="button" onClick={() => onMarkDone(athleteId, "general", true)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap" }}>✓ Mark done</button>;
+  }
+
+  // ── body ──
+  let body;
+  if (!athleteId) {
+    // coach: athlete list
+    const rows = athletes.map(a => {
+      const g = grouped[a.id] || { general: [], threads: {} };
+      const lists = [g.general, ...Object.values(g.threads)];
+      const all = lists.flat();
+      const last = all.reduce((x, m) => (!x || String(msgTime(m)) > String(msgTime(x)) ? m : x), null);
+      return { a, last, unread: unreadFor(all, "coach").length, waiting: lists.filter(needsReply).length };
+    }).filter(r => filter === "all" || r.waiting > 0)
+      .sort((x, y) => (y.last ? String(msgTime(y.last)) : "").localeCompare(x.last ? String(msgTime(x.last)) : "") || x.a.name.localeCompare(y.a.name));
+    body = (
+      <div style={{ padding: "10px 12px" }}>
+        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+          {[["all", "All"], ["waiting", "Needs reply"]].map(([k, l]) => (
+            <button key={k} type="button" onClick={() => setFilter(k)} style={{ ...mono, fontSize: 11, padding: "6px 12px", borderRadius: 16, cursor: "pointer", border: `1px solid ${filter === k ? C.orange : C.border}`, background: filter === k ? "rgba(61,158,122,0.12)" : "none", color: filter === k ? C.orange : C.muted }}>{l}</button>
+          ))}
+        </div>
+        {rows.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>Nothing needs a reply 🎉</div>}
+        {rows.map(({ a, last, unread, waiting }) => (
+          <button key={a.id} type="button" onClick={() => setView({ athleteId: a.id, threadKey: null })}
+            style={{ width: "100%", textAlign: "left", display: "flex", gap: 10, alignItems: "center", padding: "11px 12px", marginBottom: 6, borderRadius: 10, cursor: "pointer", border: `1px solid ${unread ? C.orange : C.border}`, background: C.gray2, touchAction: "manipulation" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 14, fontWeight: 600, color: C.white }}>{a.name}</span>
+                {waiting > 0 && <span style={{ ...mono, fontSize: 9, padding: "1px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff" }}>Needs reply{waiting > 1 ? ` · ${waiting}` : ""}</span>}
+              </div>
+              <div style={{ fontSize: 12, color: C.muted, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {last ? `${last.author === "coach" ? "You: " : ""}${last.body}` : "No messages yet"}
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0 }}>
+              {last && <span style={{ ...mono, fontSize: 9, color: C.muted }}>{fmtCommentTime(msgTime(last)).split(" · ")[0]}</span>}
+              {unread > 0 && <span style={{ ...mono, fontSize: 10, minWidth: 18, height: 18, borderRadius: 9, background: C.orange, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", padding: "0 5px", boxSizing: "border-box" }}>{unread}</span>}
+            </div>
+          </button>
+        ))}
+      </div>
+    );
+  } else if (threadKey) {
+    const list = data.threads[threadKey] || [];
+    const lastMineIdx = list.map(isMine).lastIndexOf(true);
+    body = (
+      <div style={{ padding: "8px 14px" }}>
+        {list.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No messages yet — start the conversation.</div>}
+        {list.map((m, i) => <MessageBubble key={m.id} m={m} mine={isMine(m)} role={role} showReceipt={i === lastMineIdx && m.kind !== "note"} />)}
+      </div>
+    );
+  } else {
+    // chat timeline: general bubbles + exercise thread cards, by latest activity
+    const items = [
+      ...data.general.map(m => ({ t: String(msgTime(m)), m })),
+      ...Object.entries(data.threads).map(([exId, list]) => ({ t: String(msgTime(list[list.length - 1])), exId, list })),
+    ].sort((x, y) => x.t.localeCompare(y.t));
+    const lastMineGeneral = data.general.map(isMine).lastIndexOf(true);
+    body = (
+      <div style={{ padding: "8px 14px" }}>
+        {items.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No messages yet — say hi 👋</div>}
+        {items.map(it => {
+          if (it.m) return <MessageBubble key={it.m.id} m={it.m} mine={isMine(it.m)} role={role} showReceipt={data.general.indexOf(it.m) === lastMineGeneral} />;
+          const lbl = threadLabel(plan, it.list);
+          const last = it.list[it.list.length - 1];
+          const unread = unreadFor(it.list, role).length;
+          const waiting = role === "coach" && needsReply(it.list);
+          return (
+            <button key={"t" + it.exId} type="button" onClick={() => setView({ athleteId, threadKey: it.exId })}
+              style={{ width: "100%", textAlign: "left", margin: "8px 0", padding: "10px 12px", borderRadius: 10, cursor: "pointer", background: C.black, border: `1px solid ${unread ? C.orange : C.border}`, borderLeft: `3px solid ${C.purple}`, display: "block", touchAction: "manipulation" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: C.white }}>💬 {lbl.name}</span>
+                <span style={{ ...mono, fontSize: 9, color: C.muted, whiteSpace: "nowrap" }}>{fmtCommentTime(msgTime(last))}</span>
+              </div>
+              {lbl.where && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 0.8, marginTop: 2 }}>{lbl.where}</div>}
+              <div style={{ fontSize: 12, color: C.muted, marginTop: 5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {last.author === role ? "You: " : (last.author === "coach" ? "Coach: " : "")}{last.body}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 6, alignItems: "center" }}>
+                <span style={{ ...mono, fontSize: 9, color: C.purple }}>{it.list.length} message{it.list.length === 1 ? "" : "s"} ›</span>
+                {unread > 0 && <span style={{ ...mono, fontSize: 9, padding: "1px 6px", borderRadius: 4, background: C.orange, color: "#fff" }}>{unread} new</span>}
+                {waiting && <span style={{ ...mono, fontSize: 9, padding: "1px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff" }}>Needs reply</span>}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const composer = athleteId ? (
+    <MessageComposer key={athleteId + "|" + (threadKey || "")} mobile={mobile}
+      placeholder={threadKey ? "Reply…" : (role === "coach" ? `Message ${athlete?.name?.split(" ")[0] || "athlete"}…` : "Message your coach…")}
+      onSend={(body) => onSend(athleteId, threadKey || null, body)} />
+  ) : null;
+
+  return ReactDOM.createPortal(
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 9990, display: "flex", alignItems: mobile ? "flex-end" : "center", justifyContent: "center", padding: mobile ? 0 : 20 }} onClick={onClose}>
+      <div style={sheet} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "10px 8px 10px 6px", borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          {back ? <button type="button" onClick={back} style={iconBtn} aria-label="Back">‹</button> : <span style={{ width: 8 }} />}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ ...bebas, fontSize: 18, letterSpacing: 0.5, color: C.white, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</div>
+            {subtitle && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 0.8 }}>{subtitle}</div>}
+          </div>
+          {right}
+          <button type="button" onClick={onClose} style={iconBtn} aria-label="Close">✕</button>
+        </div>
+        <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", WebkitOverflowScrolling: "touch" }}>{body}</div>
+        {composer}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 // ── MIGRATION: old flat plan → weekly plan ────────────────────────────────────
 function migratePlan(plan) {
   if (!plan) return { weeks: [{ label: "Week 1", days: [] }], published: [], blockStart: "", blockEnd: "", blockNotes: "" };
@@ -914,7 +1202,7 @@ function RichTextEditor({ value, onChange, placeholder, rows = 4 }) {
 }
 
 // ── EXERCISE CARD ─────────────────────────────────────────────────────────────
-function ExerciseCard({ ex, ep = {}, onToggle, onNote, onMoveToOverflow, onRestoreDay, onEdit, isOverflow, isShared, sourceDayLabel, alsoOnLabels, deferLabel, highlight = false }) {
+function ExerciseCard({ ex, ep = {}, onToggle, onNote, onMoveToOverflow, onRestoreDay, onEdit, isOverflow, isShared, sourceDayLabel, alsoOnLabels, deferLabel, highlight = false, thread, onOpenThread }) {
   const checked = !!ep.checked;
   const note = ep.note || "";
   const selectedOption = ep.selectedOption ?? null;
@@ -1018,7 +1306,21 @@ function ExerciseCard({ ex, ep = {}, onToggle, onNote, onMoveToOverflow, onResto
             onFocus={e => { e.target.style.borderColor = C.orange; e.target.style.background = C.gray2; }} onBlur={e => { e.target.style.borderColor = C.border; }} />
         </div>
       )}
-      {ep._coachReply && (
+      {/* v49: message thread for this exercise */}
+      {thread && !editing && (thread.lastCoach ? (
+        <button type="button" onClick={onOpenThread} style={{ display: "block", width: "calc(100% - 40px)", textAlign: "left", marginTop: 8, marginLeft: 40, background: "rgba(61,158,122,0.08)", border: `1px solid ${thread.unread ? C.orange : "rgba(61,158,122,0.25)"}`, borderLeft: `3px solid ${C.orange}`, borderRadius: 6, padding: "8px 10px", cursor: "pointer", touchAction: "manipulation" }}>
+          <div style={{ ...mono, fontSize: 9, color: C.orange, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3, display: "flex", alignItems: "center", gap: 6 }}>
+            💬 Coach{thread.unread > 0 && <span style={{ background: C.orange, color: "#fff", borderRadius: 4, padding: "1px 5px", fontSize: 8 }}>NEW</span>}
+          </div>
+          <div style={{ fontSize: 13, color: C.white, lineHeight: 1.5, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{thread.lastCoach.body}</div>
+          <div style={{ ...mono, fontSize: 10, color: C.purple, marginTop: 5 }}>Open thread · {thread.count} message{thread.count === 1 ? "" : "s"} · Reply ›</div>
+        </button>
+      ) : (
+        <button type="button" onClick={onOpenThread} style={{ ...mono, display: "block", marginTop: 6, marginLeft: 40, background: "none", border: "none", padding: "4px 0", fontSize: 10, color: C.purple, cursor: "pointer", touchAction: "manipulation" }}>
+          💬 {thread.count > 0 ? `Thread · ${thread.count} message${thread.count === 1 ? "" : "s"} ›` : "Message coach about this ›"}
+        </button>
+      ))}
+      {!thread && ep._coachReply && (
         <div style={{ marginTop: 8, marginLeft: 40, background: "rgba(61,158,122,0.08)", border: `1px solid ${ep._coachReplyUnread ? C.orange : "rgba(61,158,122,0.25)"}`, borderLeft: `3px solid ${C.orange}`, borderRadius: 6, padding: "9px 12px" }}>
           <div style={{ ...mono, fontSize: 9, color: C.orange, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3, display: "flex", alignItems: "center", gap: 6 }}>
             💬 Coach{ep._coachReplyUnread && <span style={{ background: C.orange, color: "#fff", borderRadius: 4, padding: "1px 5px", fontSize: 8 }}>NEW</span>}
@@ -3335,7 +3637,7 @@ function FatigueLog({ athlete, isCoach = false, forcedView = null, autoOpenLog =
   );
 }
 
-function AthleteView({ athlete, plan: rawPlan, progress, onProgressChange, onOverflowChange, onEditExercise, onLogout, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, darkMode, onToggleDark, unreadReplies = [], onReplySeen, previewMode = false }) {
+function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progress, onProgressChange, onOverflowChange, onEditExercise, onLogout, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, darkMode, onToggleDark, unreadReplies = [], onReplySeen, previewMode = false }) {
   // v41: ignore stale shared-day indices (own day / out of range) at read
   const plan = React.useMemo(() => {
     if (!rawPlan?.weeks) return rawPlan;
@@ -3558,6 +3860,17 @@ function AthleteView({ athlete, plan: rawPlan, progress, onProgressChange, onOve
   // Replies on unpublished weeks stay unread — the coach's "Not seen yet"
   // receipt stays honest instead of lying.
   const visibleUnreadReplies = unreadReplies.filter(r => publishedIndices.includes(r.plan_week));
+  // v49: message threads by exercise (undefined until messages have loaded)
+  const msgByEx = React.useMemo(() => {
+    if (!Array.isArray(messages)) return null;
+    const out = {};
+    (groupMessages(messages)[athlete?.id]?.threads ? Object.entries(groupMessages(messages)[athlete.id].threads) : []).forEach(([exId, list]) => {
+      const coachMsgs = list.filter(m => m.author === "coach");
+      out[exId] = { count: list.length, lastCoach: coachMsgs[coachMsgs.length - 1] || null, unread: unreadFor(list, "athlete").length };
+    });
+    return out;
+  }, [messages, athlete?.id]);
+  const unreadFromCoach = Array.isArray(messages) ? sortMsgs(unreadFor(messages.filter(m => m.athlete_id === athlete?.id), "athlete")) : [];
   // Mark a reply read when its week/day is actually on screen.
   useEffect(() => {
     if (!onReplySeen) return;
@@ -4220,7 +4533,15 @@ function AthleteView({ athlete, plan: rawPlan, progress, onProgressChange, onOve
             ? <>🌙 RECOVER<span style={{ color: C.orange }}>BUDDY</span></>
             : <>ROCK POINT <span style={{ color: C.orange }}>COACHING</span></>}
         </div>
-        <button onClick={onLogout} style={{ ...mono, fontSize: 10, padding: "6px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }}>Log out</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {onOpenMessages && (
+            <div style={{ position: "relative" }}>
+              <button type="button" onClick={() => onOpenMessages(null)} title="Messages" style={{ ...mono, fontSize: 12, padding: "5px 10px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", touchAction: "manipulation" }}>💬</button>
+              {unreadFromCoach.length > 0 && <span style={{ position: "absolute", top: -5, right: -5, background: "#c0392b", color: "#fff", borderRadius: 8, minWidth: 16, height: 16, padding: "0 3px", boxSizing: "border-box", fontSize: 9, display: "flex", alignItems: "center", justifyContent: "center", ...mono, pointerEvents: "none" }}>{unreadFromCoach.length}</span>}
+            </div>
+          )}
+          <button onClick={onLogout} style={{ ...mono, fontSize: 10, padding: "6px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }}>Log out</button>
+        </div>
       </div>
       <div style={{ height: 2, background: `linear-gradient(90deg, ${C.orange}, ${C.purple}, transparent)`, flexShrink: 0 }} />
 
@@ -5127,7 +5448,20 @@ function AthleteView({ athlete, plan: rawPlan, progress, onProgressChange, onOve
             navigates without marking read — a reply is marked read when its
             week/day is actually viewed (see effect above), one at a time.
             Old behavior marked ALL replies read on first tap. */}
-        {visibleUnreadReplies.length > 0 && (
+        {/* v49: unread coach messages → open the conversation */}
+        {msgByEx && unreadFromCoach.length > 0 && onOpenMessages && (
+          <button type="button" onClick={() => onOpenMessages(unreadFromCoach[0].exercise_id || null)} style={{ width: "100%", marginBottom: 16, background: "rgba(61,158,122,0.12)", border: `1.5px solid ${C.orange}`, borderRadius: 10, padding: "13px 16px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", textAlign: "left", touchAction: "manipulation" }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ fontSize: 18 }}>💬</span>
+              <span>
+                <span style={{ display: "block", fontSize: 14, fontWeight: 600, color: C.white }}>{unreadFromCoach.length === 1 ? "New message from your coach" : `${unreadFromCoach.length} new messages from your coach`}</span>
+                <span style={{ ...mono, display: "block", fontSize: 10, color: C.muted, marginTop: 2 }}>Tap to read and reply</span>
+              </span>
+            </span>
+            <span style={{ ...mono, fontSize: 13, color: C.orange }}>→</span>
+          </button>
+        )}
+        {!msgByEx && visibleUnreadReplies.length > 0 && (
           <button onClick={() => {
             const r = visibleUnreadReplies[0];
             setActiveWeekIdx(r.plan_week); setActiveDay(r.plan_day);
@@ -5403,6 +5737,8 @@ function AthleteView({ athlete, plan: rawPlan, progress, onProgressChange, onOve
                 sourceDayLabel={sourceDayLabel}
                 alsoOnLabels={alsoOnLabels}
                 deferLabel={deferLabel}
+                thread={msgByEx && onOpenMessages ? (msgByEx[ex.id] || { count: 0, lastCoach: null, unread: 0 }) : undefined}
+                onOpenThread={() => onOpenMessages && onOpenMessages(ex.id, { name: ex.text, week: activeWeekIdx, day: isOvf ? (ex.fromDay ?? activeDay) : activeDay })}
               />
             );
           })}
@@ -6721,7 +7057,7 @@ function LibraryBoard({ isMobile, plans = {}, onClose }) {
   );
 }
 
-function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onUpdateCoachPassword, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox }) {
+function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onUpdateCoachPassword, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages }) {
   const [selectedId, setSelectedId] = useState(null);
   const [mode, setMode] = useState("coach");
   const [sharedWeekIdx, setSharedWeekIdx] = useState(0);
@@ -6938,7 +7274,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <button onClick={redo} disabled={!canRedo} title="Redo" style={{ ...mono, fontSize: 13, padding: "4px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: canRedo ? C.muted : C.gray3, cursor: canRedo ? "pointer" : "default" }}>↪</button>
             <button onClick={openPasswords} style={btnS(false)}>🔑</button>
             <div style={{ position: "relative", display: "inline-block" }}>
-              <button onClick={() => onOpenInbox(selectedId || null)} style={btnS(false)}>💬 Inbox</button>
+              <button onClick={() => onOpenInbox(selectedId || null)} style={btnS(false)}>💬 Messages</button>
               {unreadComments?.length > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#c0392b", color: "#fff", borderRadius: "50%", width: 16, height: 16, fontSize: 9, display: "flex", alignItems: "center", justifyContent: "center" }}>{unreadComments.length}</span>}
             </div>
             {selectedId && <button onClick={openBackups} style={btnS(false)} title="Restore backup">↩ Backup</button>}
@@ -7164,7 +7500,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <FatigueLog athlete={selected} isCoach={true} />
             </div>
           ) : (
-            <AthleteView previewMode athlete={selected} plan={plans[selected.id]} progress={progress[selected.id]||{}}
+            <AthleteView previewMode messages={messages} onOpenMessages={(exId, hint) => onOpenMessages(selected.id, exId, hint)} athlete={selected} plan={plans[selected.id]} progress={progress[selected.id]||{}}
               onProgressChange={(d,e,ep) => onProgressChange(selected.id,d,e,ep)}
               onOverflowChange={(ov) => onOverflowChange(selected.id,ov)}
               onEditExercise={(d,ex) => onEditExercise(selected.id,d,ex)}
@@ -7721,6 +8057,14 @@ function AppInner() {
   const [athleteUnreadReplies, setAthleteUnreadReplies] = useState([]); // coach replies the athlete hasn't seen
   const [showInbox, setShowInbox] = useState(false);
   const inboxMobile = useIsMobile(); // v42: inbox as a bottom sheet on phones
+  // v49: messages
+  const [messages, setMessages] = useState([]);
+  const [messagesLoaded, setMessagesLoaded] = useState(false);
+  const [msgView, setMsgView] = useState(null); // null = closed, else { athleteId, threadKey, hint }
+  const plansRef = React.useRef({});
+  const messagesRef = React.useRef([]); messagesRef.current = messages;
+  const msgViewRef = React.useRef(null); msgViewRef.current = msgView;
+  const sessionRef = React.useRef(null); sessionRef.current = session;
   const [inboxAthleteId, setInboxAthleteId] = useState(null);
   // Keyed by comment id — one draft per comment, not one shared string
   // (a single shared draft mirrored typing into every reply box).
@@ -7919,6 +8263,23 @@ function AppInner() {
         if (m) dbSaveAthleteComment(id, parseInt(m[1]), parseInt(m[2]), exId, ep.note.trim());
       } catch(e) { console.warn('[comments] write failed:', e); }
     }
+    // v49: the card note is also the athlete's training note in their message thread
+    if (ep && typeof ep.note === "string" && sessionRoleRef.current === 'athlete') {
+      const m = (commentDayKey || dayKey).match(/w(\d+)_d(\d+)/);
+      if (m) {
+        const week = parseInt(m[1]), day = parseInt(m[2]);
+        const body = ep.note.trim();
+        const name = findPlanExercise(plansRef.current[id], week, day, exId)?.text || null;
+        queueNoteMessage({ athleteId: id, exerciseId: exId, week, day, name, body });
+        setMessages(prev => {
+          const i = prev.findIndex(x => x.athlete_id === id && x.exercise_id === exId && x.kind === "note");
+          if (!body) return i < 0 ? prev : prev.filter((_, j) => j !== i);
+          const now = new Date().toISOString();
+          if (i >= 0) { const n = [...prev]; n[i] = { ...n[i], body, edited_at: now, done: false }; return n; }
+          return [...prev, { id: "local-note-" + id + "-" + exId, athlete_id: id, author: "athlete", kind: "note", body, exercise_id: exId, plan_week: week, plan_day: day, exercise_name: name, created_at: now, read_by_athlete: true, read_by_coach: false, done: false }];
+        });
+      }
+    }
   }, []);
 
   const updateOverflow = useCallback(async (id, ov) => {
@@ -8040,6 +8401,90 @@ function AppInner() {
     }).catch(e => console.warn('[comments] athlete fetch failed silently:', e));
   }, [loading, session?.athleteId, session?.role]);
 
+  // v49: messages — load, keep live (realtime + 45s/foreground refresh)
+  useEffect(() => { plansRef.current = plans; }, [plans]);
+  const mergeMessages = useCallback((rows, replaceAll = false) => {
+    setMessages(prev => {
+      const byId = new Map((replaceAll ? prev.filter(m => String(m.id).startsWith("local-") || m._pending) : prev).map(m => [m.id, m]));
+      rows.forEach(r => {
+        if (r.kind === "note") {
+          // a saved note replaces any optimistic copy of the same note
+          for (const [k, v] of byId) if (v.kind === "note" && v.athlete_id === r.athlete_id && v.exercise_id === r.exercise_id && k !== r.id) byId.delete(k);
+        }
+        byId.set(r.id, { ...(byId.get(r.id) || {}), ...r, _pending: false });
+      });
+      return [...byId.values()];
+    });
+  }, []);
+  useEffect(() => {
+    if (loading || !session) return;
+    const isAth = session.role === "athlete";
+    const ids = isAth ? [session.athleteId] : (session.isAdmin ? null : athletes.filter(a => a.coach_id === session.coachId).map(a => a.id));
+    if (!isAth && ids && !ids.length) { setMessagesLoaded(true); return; }
+    let cancelled = false;
+    const pull = async () => {
+      try { const rows = await dbGetMessages(ids); if (!cancelled) { mergeMessages(rows, true); setMessagesLoaded(true); } }
+      catch (e) { console.warn("[messages] load failed:", e); }
+    };
+    pull();
+    let ch = null;
+    try {
+      ch = sb.channel("messages-" + (isAth ? session.athleteId : "coach"))
+        .on("postgres_changes", { event: "*", schema: "public", table: "messages", ...(isAth ? { filter: `athlete_id=eq.${session.athleteId}` } : {}) }, (payload) => {
+          if (payload.eventType === "DELETE") { const id = payload.old?.id; if (id) setMessages(prev => prev.filter(m => m.id !== id)); return; }
+          const r = payload.new; if (!r) return;
+          if (ids && !ids.includes(r.athlete_id)) return;
+          mergeMessages([r]);
+        })
+        .subscribe();
+    } catch (e) { console.warn("[messages] realtime unavailable:", e); }
+    const onVis = () => { if (document.visibilityState === "visible") pull(); };
+    document.addEventListener("visibilitychange", onVis);
+    const t = setInterval(pull, 45000);
+    return () => { cancelled = true; document.removeEventListener("visibilitychange", onVis); clearInterval(t); try { ch && sb.removeChannel(ch); } catch (e) {} };
+  }, [loading, session?.role, session?.athleteId, session?.coachId, session?.isAdmin, athletes.length]);
+
+  const sendMessage = useCallback(async (athleteId, exerciseId, body) => {
+    const role = sessionRoleRef.current === "athlete" ? "athlete" : "coach";
+    let loc = null;
+    if (exerciseId) {
+      const thread = sortMsgs(messagesRef.current.filter(m => m.athlete_id === athleteId && m.exercise_id === exerciseId));
+      const withLoc = [...thread].reverse().find(m => m.plan_week != null);
+      const hint = msgViewRef.current?.hint;
+      loc = withLoc ? { week: withLoc.plan_week, day: withLoc.plan_day, name: [...thread].reverse().find(m => m.exercise_name)?.exercise_name }
+                    : (hint ? { week: hint.week, day: hint.day, name: hint.name } : null);
+      if (loc && !loc.name) loc.name = findPlanExercise(plansRef.current[athleteId], loc.week, loc.day, exerciseId)?.text || null;
+    }
+    const row = {
+      id: newMsgId(), athlete_id: athleteId, author: role, kind: "message", body,
+      coach_id: role === "coach" ? (sessionRef.current?.coachId || "admin") : null,
+      exercise_id: exerciseId || null, plan_week: loc?.week ?? null, plan_day: loc?.day ?? null, exercise_name: loc?.name ?? null,
+      created_at: new Date().toISOString(), read_by_coach: role === "coach", read_by_athlete: role === "athlete",
+    };
+    setMessages(prev => [...prev, { ...row, _pending: true }]);
+    try { await dbInsertMessage(row); }
+    catch (e) { setMessages(prev => prev.filter(m => m.id !== row.id)); throw e; }
+    setMessages(prev => prev.map(m => m.id === row.id ? { ...m, _pending: false } : m));
+    // Keep the old comment system in step so rolling back to the previous app loses nothing.
+    if (role === "coach" && exerciseId && loc) {
+      dbSaveCoachReply(athleteId, loc.week, loc.day, exerciseId, body);
+      const exDef = findPlanExercise(plansRef.current[athleteId], loc.week, loc.day, exerciseId);
+      updateProgress(athleteId, `w${loc.week}_d${loc.day}`, exerciseId, { _coachReply: body });
+      if (exDef?.sharedDays?.length) updateProgress(athleteId, `shared_${exerciseId}`, exerciseId, { _coachReply: body });
+    }
+  }, []);
+  const markMessagesRead = useCallback((ids) => {
+    const role = sessionRoleRef.current === "athlete" ? "athlete" : "coach";
+    const real = ids.filter(id => !String(id).startsWith("local-"));
+    setMessages(prev => prev.map(m => ids.includes(m.id) ? { ...m, ...(role === "coach" ? { read_by_coach: true } : { read_by_athlete: true }) } : m));
+    dbMarkMessagesRead(real, role);
+  }, []);
+  const markThreadDone = useCallback((athleteId, threadKey, done) => {
+    const exId = threadKey === "general" ? null : threadKey;
+    setMessages(prev => prev.map(m => m.athlete_id === athleteId && m.author === "athlete" && (m.exercise_id || null) === exId ? { ...m, done } : m));
+    dbMarkThreadDone(athleteId, exId, done);
+  }, []);
+
   // Clear a stale athlete session (athlete deleted from DB) — replaces the
   // old setSession(null)-during-render in the guard below. Only fires once
   // athletes have actually loaded, so it can't wipe a valid session mid-boot.
@@ -8099,6 +8544,18 @@ function AppInner() {
     </div>
   ) : null;
 
+  // v49: Messages panel (both roles)
+  const msgAthletes = session.role === "athlete"
+    ? athletes.filter(a => a.id === session.athleteId)
+    : (session.isAdmin ? athletes : athletes.filter(a => a.coach_id === session.coachId));
+  const messagesPanel = msgView ? (
+    <MessagesPanel role={session.role === "athlete" ? "athlete" : "coach"} mobile={inboxMobile}
+      athletes={msgAthletes} plans={plans} messages={messages}
+      view={msgView} setView={v => setMsgView(v)} onClose={() => setMsgView(null)}
+      onSend={sendMessage} onMarkRead={markMessagesRead} onMarkDone={markThreadDone} />
+  ) : null;
+  const openMessages = (athleteId, exerciseId, hint) => setMsgView({ athleteId: athleteId || null, threadKey: exerciseId || null, hint: hint || null });
+
   if (session.role === "athlete") {
     const athlete = athletes.find(a => a.id === session.athleteId);
     // Guard: if athletes haven't loaded yet, show loading screen
@@ -8113,12 +8570,14 @@ function AppInner() {
     // setState during render is discouraged); here we just render nothing
     // for the single frame before that effect runs.
     if (!athlete) return null;
-    return <>{saveToast}<AthleteView athlete={athlete} plan={plans[session.athleteId]} progress={progress[session.athleteId] || {}}
+    return <>{saveToast}{messagesPanel}<AthleteView athlete={athlete} plan={plans[session.athleteId]} progress={progress[session.athleteId] || {}}
+      messages={messagesLoaded ? messages : undefined}
+      onOpenMessages={(exId, hint) => openMessages(session.athleteId, exId, hint)}
       onProgressChange={(d, e, ep, cdk) => { dbTouchActivity(session.athleteId); updateProgress(session.athleteId, d, e, ep, cdk); }}
       darkMode={darkMode} onToggleDark={() => { const n = !darkMode; setDarkMode(n); try { localStorage.setItem("rp_dark", n?"1":"0"); } catch(_) {} }}
       onOverflowChange={(ov) => { dbTouchActivity(session.athleteId); updateOverflow(session.athleteId, ov); }}
       onEditExercise={(d, ex) => editExercise(session.athleteId, d, ex)}
-      unreadReplies={athleteUnreadReplies}
+      unreadReplies={messagesLoaded ? [] : athleteUnreadReplies}
       onReplySeen={(r) => {
         dbMarkReplyRead(r.id);
         setAthleteUnreadReplies(prev => prev.filter(x => x.id !== r.id));
@@ -8291,7 +8750,9 @@ function AppInner() {
     </div>
   ) : null;
 
-  return <>{saveToast}{inboxOverlay}<CoachDashboard
+  return <>{saveToast}{messagesPanel}<CoachDashboard
+    messages={messagesLoaded ? messages : undefined}
+    onOpenMessages={openMessages}
     athletes={visibleAthletes} allAthletes={athletes} plans={plans} progress={progress} credentials={credentials}
     coaches={coaches} isAdmin={session.isAdmin} coachId={session.coachId || null}
     templates={templates}
@@ -8301,24 +8762,8 @@ function AppInner() {
     onUpdateCoachPassword={() => {}}
     onPlanChange={updatePlan}
     onPublish={publishWeeks}
-    unreadComments={unreadComments}
-    onOpenInbox={async (athleteId) => {
-      setInboxAthleteId(athleteId || null);
-      setShowInbox(true);
-      if (athleteId) {
-        const cs = await dbGetCommentsForAthlete(athleteId);
-        setAthleteComments(prev => ({ ...prev, [athleteId]: cs }));
-        await dbMarkCommentsReadByCoach(athleteId);
-        setUnreadComments(prev => prev.filter(c => c.athlete_id !== athleteId));
-      } else {
-        // v28: load ALL threads grouped by athlete for the athlete-list view
-        // (previously only athletes with unread notes appeared).
-        const all = await dbGetAllComments();
-        const grouped = {};
-        all.forEach(c => { (grouped[c.athlete_id] = grouped[c.athlete_id] || []).push(c); });
-        setAthleteComments(grouped);
-      }
-    }}
+    unreadComments={messagesLoaded ? messages.filter(m => m.author === "athlete" && !m.read_by_coach) : unreadComments}
+    onOpenInbox={(athleteId) => openMessages(athleteId || null) /* v49: the inbox is now Messages */}
     onProgressChange={updateProgress}
     onResetProgress={async (id) => {
       await sb.from("progress").upsert({ athlete_id: id, data: {} });
