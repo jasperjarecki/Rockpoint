@@ -412,6 +412,7 @@ function MessageComposer({ onSend, placeholder, mobile }) {
 function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView, onClose, onSend, onMarkRead, onMarkDone }) {
   const grouped = React.useMemo(() => groupMessages(messages), [messages]);
   const [filter, setFilter] = useState("all");
+  const [openEx, setOpenEx] = useState({}); // v51: exercise details expanded in the chat, by exercise id
   const scrollRef = React.useRef(null);
   const { athleteId, threadKey } = view;
   const athlete = athletes.find(a => a.id === athleteId);
@@ -529,7 +530,12 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
             <div key={"e" + gi} data-ex={g.key} style={{ margin: "12px 0", padding: "10px 10px 6px", borderRadius: 10, background: C.black, border: `1px solid ${active ? C.purple : C.border}`, borderLeft: `3px solid ${C.purple}` }}>
               <div style={{ display: "flex", alignItems: "flex-start", gap: 8, paddingBottom: 6, borderBottom: `1px solid ${C.border}`, marginBottom: 2 }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: C.white }}>💬 {lbl.name}</div>
+                  {/* v51: tap the exercise name to see the exercise itself, in place */}
+                  <button type="button" onClick={() => setOpenEx(o => ({ ...o, [g.key]: !o[g.key] }))} aria-expanded={!!openEx[g.key]}
+                    style={{ background: "none", border: "none", padding: 0, margin: 0, cursor: "pointer", textAlign: "left", fontSize: 13, fontWeight: 700, color: C.white, touchAction: "manipulation", display: "flex", alignItems: "baseline", gap: 6 }}>
+                    <span>💬 {lbl.name}</span>
+                    <span style={{ ...mono, fontSize: 9, fontWeight: 400, color: C.purple, whiteSpace: "nowrap" }}>{openEx[g.key] ? "▾ hide" : "▸ details"}</span>
+                  </button>
                   {lbl.where && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 0.8, marginTop: 2 }}>{lbl.where}</div>}
                 </div>
                 {waiting && <span style={{ ...mono, fontSize: 9, padding: "2px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff", whiteSpace: "nowrap", alignSelf: "center" }}>Needs reply</span>}
@@ -537,6 +543,30 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
                 {showUndo && <button type="button" onClick={() => onMarkDone(athleteId, g.key, false)} style={{ ...doneBtn, border: "none", background: "none", color: C.muted }}>Done · undo</button>}
                 {!active && <button type="button" onClick={() => setView({ athleteId, threadKey: g.key })} style={{ ...doneBtn, color: C.purple }}>Reply</button>}
               </div>
+              {openEx[g.key] && (() => {
+                const loc = [...thread].reverse().find(m => m.plan_week != null) || (g.key === threadKey && view.hint ? { plan_week: view.hint.week, plan_day: view.hint.day } : null);
+                const ex = loc ? findPlanExercise(plan, loc.plan_week, loc.plan_day, g.key) : findPlanExercise(plan, 0, 0, g.key);
+                if (!ex) return <div style={{ ...mono, fontSize: 11, color: C.muted, padding: "8px 2px", borderBottom: `1px solid ${C.border}` }}>This exercise is no longer in the plan.</div>;
+                return (
+                  <div style={{ padding: "8px 2px 10px", borderBottom: `1px solid ${C.border}`, marginBottom: 4 }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "baseline", marginBottom: ex.notes ? 6 : 0 }}>
+                      {ex.sets && <span style={{ ...mono, fontSize: 13, color: C.orange }}>{ex.sets}</span>}
+                      {ex.category && <span style={{ ...mono, fontSize: 10, color: C.muted }}>{ex.category}</span>}
+                    </div>
+                    {ex.notes && <div style={{ fontSize: 13, color: C.white, lineHeight: 1.5 }}>{renderMarkdown(ex.notes, C.white)}</div>}
+                    {Array.isArray(ex.options) && ex.options.length > 0 && (
+                      <div style={{ marginTop: 6 }}>
+                        <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3 }}>Options</div>
+                        {ex.options.map((o, i) => (
+                          <div key={i} style={{ fontSize: 12, color: C.white, lineHeight: 1.45 }}>• {o.label}{o.sets ? <span style={{ ...mono, color: C.muted }}> — {o.sets}</span> : null}{o.notes ? <span style={{ color: C.muted, fontStyle: "italic" }}> · {o.notes}</span> : null}</div>
+                        ))}
+                      </div>
+                    )}
+                    {ex.imageUrl && <img src={ex.imageUrl} alt="" style={{ display: "block", maxWidth: "100%", maxHeight: 180, borderRadius: 6, marginTop: 8 }} />}
+                    {ex.videoUrl && <a href={ex.videoUrl} target="_blank" rel="noopener noreferrer" style={{ ...mono, display: "inline-block", marginTop: 8, fontSize: 11, color: C.purple }}>▶ Watch video</a>}
+                  </div>
+                );
+              })()}
               {g.empty ? <div style={{ ...mono, fontSize: 11, color: C.muted, padding: "8px 2px" }}>No messages about this yet — write one below.</div> : bubbles}
             </div>
           );
