@@ -365,10 +365,11 @@ function threadLabel(plan, list, hint) {
   return { name, where };
 }
 
-function MessageBubble({ m, mine, role, showReceipt }) {
+function MessageBubble({ m, mine, role, showReceipt, showMeta = true, tag = null, tight = false }) {
   const isNote = m.kind === "note";
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", margin: "6px 0" }}>
+    <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", margin: tight ? "2px 0" : "6px 0" }}>
+      {tag}
       <div style={{
         maxWidth: "82%", padding: "9px 12px", borderRadius: 14,
         borderBottomRightRadius: mine ? 4 : 14, borderBottomLeftRadius: mine ? 14 : 4,
@@ -378,12 +379,24 @@ function MessageBubble({ m, mine, role, showReceipt }) {
         {isNote && <div style={{ ...mono, fontSize: 9, letterSpacing: 1, textTransform: "uppercase", opacity: 0.75, marginBottom: 3 }}>📝 Training note</div>}
         {m.body}
       </div>
-      <div style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 3, padding: "0 4px" }}>
-        {fmtCommentTime(msgTime(m))}{m.edited_at && isNote ? " · edited" : ""}
+      {(showMeta || showReceipt) && <div style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 3, padding: "0 4px" }}>
+        {fmtCommentTime(msgTime(m)).split(" · ").pop()}{m.edited_at && isNote ? " · edited" : ""}
         {showReceipt && (role === "coach" ? (m.read_by_athlete ? " · ✓ Seen" : " · Not seen yet") : (m.read_by_coach ? " · ✓ Seen" : ""))}
-      </div>
+      </div>}
     </div>
   );
+}
+
+// Day separator label for the chat: "Today", "Yesterday", "Mon, Dec 1".
+function chatDayLabel(ts) {
+  const d = new Date(ts); if (isNaN(d)) return "";
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const dd = new Date(d); dd.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - dd) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  const sameYear = d.getFullYear() === t.getFullYear();
+  return d.toLocaleDateString("en-US", sameYear ? { weekday: "short", month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
 }
 
 function MessageComposer({ onSend, placeholder, mobile }) {
@@ -419,6 +432,11 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
   const [filter, setFilter] = useState("all");
   const scrollRef = React.useRef(null);
   const { athleteId, threadKey } = view;
+  // v51: standard chat by default; exercise comments are an opt-in layer.
+  // Remembered per device. Opening the chat about an exercise turns it on.
+  const [showEx, setShowEx] = useState(() => { try { return localStorage.getItem("rp_chat_show_ex") === "1"; } catch (_) { return false; } });
+  const setShowExSaved = (v) => { setShowEx(v); try { localStorage.setItem("rp_chat_show_ex", v ? "1" : "0"); } catch (_) {} };
+  const exOn = showEx || !!threadKey;
   const athlete = athletes.find(a => a.id === athleteId);
   const data = (athleteId && grouped[athleteId]) || { general: [], threads: {} };
   const plan = athleteId ? plans[athleteId] : null;
@@ -428,7 +446,10 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
   // messages about an exercise sit under a heading naming the exercise and
   // day. threadKey = the exercise the composer is replying about (null = general).
   const allMsgs = athleteId ? sortMsgs([...data.general, ...Object.values(data.threads).flat()]) : [];
-  const unreadIds = unreadFor(allMsgs, role).map(m => m.id).join(",");
+  const shownMsgs = exOn ? allMsgs : data.general;
+  const exUnread = athleteId ? unreadFor(Object.values(data.threads).flat(), role).length : 0;
+  const exWaiting = role === "coach" && athleteId ? Object.values(data.threads).filter(needsReply).length : 0;
+  const unreadIds = unreadFor(shownMsgs, role).map(m => m.id).join(",");
   useEffect(() => {
     if (!athleteId || !unreadIds) return;
     onMarkRead(unreadIds.split(","));
@@ -442,7 +463,7 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
       if (t) { t.scrollIntoView({ block: "end" }); return; }
     }
     el.scrollTop = el.scrollHeight;
-  }, [athleteId, threadKey, allMsgs.length]);
+  }, [athleteId, threadKey, shownMsgs.length, exOn]);
 
   const sheet = {
     background: C.gray, border: `1px solid ${C.border}`, display: "flex", flexDirection: "column", overflow: "hidden",
@@ -500,52 +521,52 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
       </div>
     );
   } else {
-    const groups = [];
-    allMsgs.forEach(m => {
-      const key = m.exercise_id || "general";
-      const g = groups[groups.length - 1];
-      if (g && g.key === key) g.msgs.push(m); else groups.push({ key, msgs: [m] });
+    const lastMineId = [...shownMsgs].reverse().find(m => isMine(m) && m.kind !== "note")?.id;
+    const smallBtn = { ...mono, fontSize: 10, padding: "3px 8px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap", touchAction: "manipulation" };
+    const rows = [];
+    const gap = (a, b) => Math.abs(new Date(msgTime(b)) - new Date(msgTime(a))) / 60000;
+    // A "run" = consecutive messages from one author about the same thing, <10 min apart, same day.
+    const sameRun = (a, b) => !!(a && b && a.author === b.author && (a.exercise_id || null) === (b.exercise_id || null) && gap(a, b) < 10 && chatDayLabel(msgTime(a)) === chatDayLabel(msgTime(b)));
+    // Exercise label shows at the start of each stretch about that exercise (any author).
+    const tagStart = (a, b) => !a || (a.exercise_id || null) !== (b.exercise_id || null) || chatDayLabel(msgTime(a)) !== chatDayLabel(msgTime(b)) || a.author !== b.author;
+    const latestTagIdx = {};
+    shownMsgs.forEach((m, i) => { if (m.exercise_id && tagStart(shownMsgs[i - 1], m)) latestTagIdx[m.exercise_id] = i; });
+    let prev = null;
+    shownMsgs.forEach((m, i) => {
+      const next = shownMsgs[i + 1];
+      const day = chatDayLabel(msgTime(m));
+      if (!prev || chatDayLabel(msgTime(prev)) !== day) {
+        rows.push(<div key={"d" + m.id} style={{ ...mono, fontSize: 10, color: C.muted, textAlign: "center", margin: "14px 0 6px" }}>{day}</div>);
+      }
+      const key = m.exercise_id || null;
+      const startsRun = !sameRun(prev, m);
+      const endsRun = !sameRun(m, next);
+      let tag = null;
+      if (key && tagStart(prev, m)) {
+        const thread = data.threads[key] || [];
+        const lbl = threadLabel(plan, thread, null);
+        const waiting = role === "coach" && latestTagIdx[key] === i && needsReply(thread);
+        tag = (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "82%", marginBottom: 3, flexDirection: isMine(m) ? "row-reverse" : "row" }}>
+            <button type="button" onClick={() => setView({ athleteId, threadKey: key })} title="Reply about this exercise"
+              style={{ ...mono, fontSize: 10, color: C.purple, background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: isMine(m) ? "right" : "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+              💬 {lbl.name}{lbl.where ? ` · ${lbl.where}` : ""}
+            </button>
+            {waiting && <button type="button" onClick={() => onMarkDone(athleteId, key, true)} style={smallBtn}>✓ Done</button>}
+          </div>
+        );
+      }
+      rows.push(<MessageBubble key={m.id} m={m} mine={isMine(m)} role={role} showReceipt={m.id === lastMineId} showMeta={endsRun} tag={tag} tight={!startsRun} />);
+      prev = m;
     });
-    // replying about an exercise that has no messages yet: show its heading
-    if (threadKey && !data.threads[threadKey]) groups.push({ key: threadKey, msgs: [], empty: true });
-    const lastMineId = [...allMsgs].reverse().find(m => isMine(m) && m.kind !== "note")?.id;
-    const doneBtn = { ...mono, fontSize: 10, padding: "4px 9px", borderRadius: 6, border: `1px solid ${C.border}`, background: C.gray, color: C.white, cursor: "pointer", whiteSpace: "nowrap", touchAction: "manipulation" };
+    if (threadKey && !(data.threads[threadKey] || []).length) {
+      const lbl = threadLabel(plan, [], view.hint);
+      rows.push(<div key="empty-ex" style={{ ...mono, fontSize: 11, color: C.muted, textAlign: "center", padding: "12px 4px" }}>No comments on 💬 {lbl.name} yet — write one below.</div>);
+    }
     body = (
-      <div style={{ padding: "8px 12px 14px" }}>
-        {groups.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No messages yet — say hi 👋</div>}
-        {groups.map((g, gi) => {
-          const bubbles = g.msgs.map(m => <MessageBubble key={m.id} m={m} mine={isMine(m)} role={role} showReceipt={m.id === lastMineId} />);
-          if (g.key === "general") {
-            return (
-              <div key={"g" + gi}>
-                {gi > 0 && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 1, textAlign: "center", margin: "14px 0 4px" }}>General</div>}
-                {bubbles}
-              </div>
-            );
-          }
-          const thread = data.threads[g.key] || [];
-          const lbl = threadLabel(plan, thread, g.key === threadKey ? view.hint : null);
-          const isLatestGroup = thread.length && g.msgs.includes(thread[thread.length - 1]);
-          const waiting = role === "coach" && isLatestGroup && needsReply(thread);
-          const lastAth = [...thread].reverse().find(m => m.author === "athlete");
-          const showUndo = role === "coach" && isLatestGroup && !waiting && lastAth?.done && thread[thread.length - 1]?.author === "athlete";
-          const active = threadKey === g.key;
-          return (
-            <div key={"e" + gi} data-ex={g.key} style={{ margin: "12px 0", padding: "10px 10px 6px", borderRadius: 10, background: C.black, border: `1px solid ${active ? C.purple : C.border}`, borderLeft: `3px solid ${C.purple}` }}>
-              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, paddingBottom: 6, borderBottom: `1px solid ${C.border}`, marginBottom: 2 }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: C.white }}>💬 {lbl.name}</div>
-                  {lbl.where && <div style={{ ...mono, fontSize: 9, color: C.muted, textTransform: "uppercase", letterSpacing: 0.8, marginTop: 2 }}>{lbl.where}</div>}
-                </div>
-                {waiting && <span style={{ ...mono, fontSize: 9, padding: "2px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff", whiteSpace: "nowrap", alignSelf: "center" }}>Needs reply</span>}
-                {waiting && <button type="button" onClick={() => onMarkDone(athleteId, g.key, true)} style={doneBtn}>✓ Done</button>}
-                {showUndo && <button type="button" onClick={() => onMarkDone(athleteId, g.key, false)} style={{ ...doneBtn, border: "none", background: "none", color: C.muted }}>Done · undo</button>}
-                {!active && <button type="button" onClick={() => setView({ athleteId, threadKey: g.key })} style={{ ...doneBtn, color: C.purple }}>Reply</button>}
-              </div>
-              {g.empty ? <div style={{ ...mono, fontSize: 11, color: C.muted, padding: "8px 2px" }}>No messages about this yet — write one below.</div> : bubbles}
-            </div>
-          );
-        })}
+      <div style={{ padding: "4px 12px 14px" }}>
+        {rows.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>{exOn ? "No messages yet — say hi 👋" : (Object.keys(data.threads).length ? "No chat messages yet. Exercise comments are hidden — tap Exercise comments above to see them." : "No messages yet — say hi 👋")}</div>}
+        {rows}
       </div>
     );
   }
@@ -579,6 +600,20 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
           {right}
           <button type="button" onClick={onClose} style={iconBtn} aria-label="Close">✕</button>
         </div>
+        {athleteId && (
+          <div style={{ display: "flex", gap: 6, padding: "8px 12px", borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+            {[[false, "Chat"], [true, "Chat + exercise comments"]].map(([v, l]) => {
+              const on = exOn === v;
+              return (
+                <button key={l} type="button" onClick={() => { setShowExSaved(v); if (!v && threadKey) setView({ athleteId, threadKey: null }); }}
+                  style={{ ...mono, fontSize: 11, padding: "5px 12px", borderRadius: 16, cursor: "pointer", border: `1px solid ${on ? C.orange : C.border}`, background: on ? "rgba(61,158,122,0.12)" : "none", color: on ? C.orange : C.muted, display: "flex", alignItems: "center", gap: 6, touchAction: "manipulation" }}>
+                  {l}
+                  {v && !exOn && (exUnread > 0 || exWaiting > 0) && <span style={{ ...mono, fontSize: 9, minWidth: 16, height: 16, borderRadius: 8, background: exWaiting ? "#b07d2b" : C.orange, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", boxSizing: "border-box" }}>{exUnread || exWaiting}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div ref={scrollRef} style={{ flex: 1, overflowY: "auto", WebkitOverflowScrolling: "touch" }}>{body}</div>
         {composer}
       </div>
