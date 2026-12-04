@@ -170,6 +170,11 @@ const TEMPLATE_CREATOR_ID = "__template_creator__";
 const VOLUME_TIERS_PAGE_ID = "__volume_tiers__";
 const SIMULATOR_PAGE_ID = "__simulator__";
 const ATHLETE_LOGS_PAGE_ID = "__athlete_logs__";
+// Hidden for now (Dec 2026): RecoverBuddy (Athlete Logs + Volume view),
+// the Simulator and Volume Tiers are kept in code but not shown in the
+// coach view. Flip to true to bring them back. Athlete data is untouched.
+const SHOW_RECOVERY_TOOLS = false;
+const CALENDAR_PAGE_ID = "__calendar__";
 
 // v38: tiny stable string hash (update seen-key fallback when no timestamp)
 function hashStr(str) { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
@@ -6155,6 +6160,188 @@ function SimulatorPage() {
 }
 
 // ── ATHLETE LOGS PAGE ─────────────────────────────────────────────────────────
+// ── COACH CALENDAR (v-cal) ───────────────────────────────────────────────────
+// Month view across all athletes, built only from plan data already stored:
+//   • Plan ends: day after the last PUBLISHED week runs out. Red ≤7 days,
+//     amber ≤14 days from today.
+//   • Block starts: a published week whose label ends in "1" (e.g. "Max
+//     Strength 1", "Base Week 1"), skipping deloads and the plan's first week.
+//   • Deloads: weeks whose label contains "deload", shaded.
+// Week dates come from the pinned week (currentWeekOverride) when it has a
+// date, else from blockStart. Athletes with neither can't be dated and are
+// listed under the grid.
+// plan.calendarEnd ("YYYY-MM-DD", optional) overrides the computed plan end.
+// Set or cleared from the "This month" list; stored inside the plan JSON.
+// Ends set in code (Dec 2026, Jasper's call): used when the plan has no
+// calendarEnd of its own. Editing the date in the calendar replaces it.
+const CALENDAR_END_DEFAULTS = { "6dhmy18": "2026-12-13" }; // Amelia Bowman
+function planWeekStarts(plan) {
+  const n = plan?.weeks?.length || 0;
+  if (!n) return null;
+  const ov = plan.currentWeekOverride;
+  const add = (d, days) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+  if (ov && typeof ov === "object" && typeof ov.weekIdx === "number" && typeof ov.setOnDate === "string") {
+    const anchor = parseLocalDate(ov.setOnDate);
+    if (typeof ov.changeoverDay === "number") {
+      const first = firstChangeoverAfter(anchor, ov.changeoverDay);
+      return Array.from({ length: n }, (_, i) => add(first, 7 * (i - ov.weekIdx - 1)));
+    }
+    return Array.from({ length: n }, (_, i) => add(anchor, 7 * (i - ov.weekIdx)));
+  }
+  if (typeof ov === "number") return null; // legacy static pin: no dates
+  if (plan.blockStart) {
+    const s = parseLocalDate(plan.blockStart);
+    return Array.from({ length: n }, (_, i) => add(s, 7 * i));
+  }
+  return null;
+}
+
+// Small "change end date" control for the calendar's month list.
+function EndDateEdit({ value, custom, onSave }) {
+  const [open, setOpen] = useState(false);
+  const btn = { ...mono, fontSize: 10, padding: "4px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer", flexShrink: 0 };
+  if (!open) return <button onClick={() => setOpen(true)} title="Change this plan's end date on the calendar" style={btn}>✎</button>;
+  return (
+    <span style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0 }}>
+      <input type="date" defaultValue={value} onChange={e => { if (e.target.value) { onSave(e.target.value); setOpen(false); } }}
+        style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 4, padding: "3px 6px", color: C.white, fontSize: 11 }} />
+      {custom && <button onClick={() => { onSave(""); setOpen(false); }} title="Go back to the date from the plan" style={btn}>Reset</button>}
+      <button onClick={() => setOpen(false)} style={btn}>✕</button>
+    </span>
+  );
+}
+
+function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
+  const isMobile = useIsMobile();
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
+  const key = d => d.toLocaleDateString("en-CA");
+  const add = (d, days) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
+
+  const { byDay, deloadByDay, undated } = React.useMemo(() => {
+    const byDay = {}, deloadByDay = {}, undated = [];
+    const push = (m, k, v) => { (m[k] = m[k] || []).push(v); };
+    athletes.forEach(a => {
+      const plan = plans[a.id];
+      const pub = (plan?.published || []).slice().sort((x, y) => x - y);
+      if (!plan?.weeks?.length || !pub.length) return;
+      const starts = planWeekStarts(plan);
+      const endStr = plan.calendarEnd != null ? plan.calendarEnd : (CALENDAR_END_DEFAULTS[a.id] || "");
+      const custom = /^\d{4}-\d{2}-\d{2}$/.test(endStr) ? parseLocalDate(endStr) : null;
+      if (!starts && !custom) { undated.push(a); return; }
+      const lastIdx = pub[pub.length - 1];
+      const end = custom || add(starts[lastIdx], 6);
+      const daysLeft = daysBetween(today, end);
+      push(byDay, key(end), { kind: "end", a, daysLeft, custom: !!custom });
+      if (!starts) return;
+      pub.forEach(i => {
+        const label = String(plan.weeks[i]?.label || "").trim();
+        if (/deload/i.test(label)) {
+          for (let d = 0; d < 7; d++) push(deloadByDay, key(add(starts[i], d)), a);
+        } else if (i > 0 && /(^|\D)1$/.test(label)) {
+          push(byDay, key(starts[i]), { kind: "start", a, label });
+        }
+      });
+    });
+    return { byDay, deloadByDay, undated };
+  }, [athletes, plans]);
+
+  // Grid: weeks start Monday.
+  const first = cursor;
+  const lead = (first.getDay() + 6) % 7;
+  const gridStart = add(first, -lead);
+  const dim = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const cells = Math.ceil((lead + dim) / 7) * 7;
+  const days = Array.from({ length: cells }, (_, i) => add(gridStart, i));
+  const monthLabel = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+
+  const endColor = n => n < 0 ? C.gray3 : n <= 7 ? "#c0392b" : n <= 14 ? "#b07d2b" : C.orange;
+  const chip = (ev, i) => {
+    const isEnd = ev.kind === "end";
+    const bg = isEnd ? endColor(ev.daysLeft) : C.purple;
+    const fn = ev.a.name.split(" ")[0];
+    const text = isEnd ? `${fn} ends` : `${fn}: ${ev.label}`;
+    return (
+      <button key={i} onClick={() => onOpenAthlete(ev.a.id)} title={isEnd ? `${ev.a.name}: last programmed day` : `${ev.a.name}: ${ev.label} starts`}
+        style={{ ...mono, display: "block", width: "100%", textAlign: "left", fontSize: isMobile ? 8 : 10, lineHeight: 1.3, padding: isMobile ? "1px 3px" : "2px 5px", marginTop: 2, borderRadius: 3, border: "none", background: bg, color: isEnd && ev.daysLeft < 0 ? C.muted : "#fff", cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        {isEnd ? "⏹ " : "▶ "}{text}
+      </button>
+    );
+  };
+
+  // Month agenda (easier to read on a phone than the grid).
+  const agenda = days.filter(d => d.getMonth() === first.getMonth()).flatMap(d => (byDay[key(d)] || []).map(ev => ({ d, ev })));
+  const navBtn = { ...mono, fontSize: 12, padding: "6px 10px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" };
+
+  return (
+    <div style={{ padding: isMobile ? "14px 10px 40px" : "24px 28px 60px", maxWidth: 1100 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+        <div style={{ ...bebas, fontSize: isMobile ? 20 : 26, color: C.white }}>{monthLabel}</div>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button style={navBtn} onClick={() => setCursor(c => new Date(c.getFullYear(), c.getMonth() - 1, 1))}>‹</button>
+          <button style={navBtn} onClick={() => setCursor(new Date(today.getFullYear(), today.getMonth(), 1))}>Today</button>
+          <button style={navBtn} onClick={() => setCursor(c => new Date(c.getFullYear(), c.getMonth() + 1, 1))}>›</button>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10, ...mono, fontSize: 10, color: C.muted }}>
+        <span><span style={{ color: "#c0392b" }}>■</span> ends ≤7 days</span>
+        <span><span style={{ color: "#b07d2b" }}>■</span> ends ≤14 days</span>
+        <span><span style={{ color: C.purple }}>■</span> block starts</span>
+        <span><span style={{ color: C.muted, opacity: 0.5 }}>■</span> deload week</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(n => (
+          <div key={n} style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, padding: "6px 4px", textAlign: "center", borderBottom: `1px solid ${C.border}`, background: C.gray2 }}>{isMobile ? n[0] : n}</div>
+        ))}
+        {days.map((d, i) => {
+          const k = key(d);
+          const inMonth = d.getMonth() === first.getMonth();
+          const isToday = k === key(today);
+          const deloads = deloadByDay[k] || [];
+          const evs = byDay[k] || [];
+          return (
+            <div key={k} style={{ minHeight: isMobile ? 64 : 96, padding: isMobile ? 2 : 5, borderRight: (i % 7 !== 6) ? `1px solid ${C.border}` : "none", borderBottom: `1px solid ${C.border}`, background: deloads.length ? "rgba(122,159,194,0.13)" : "transparent", opacity: inMonth ? 1 : 0.4, minWidth: 0 }}>
+              <div style={{ ...mono, fontSize: 10, color: isToday ? "#fff" : C.muted, background: isToday ? C.orange : "none", borderRadius: 10, padding: isToday ? "1px 6px" : 0, display: "inline-block" }}>{d.getDate()}</div>
+              {evs.map(chip)}
+              {deloads.length > 0 && !isMobile && (
+                <div title={deloads.map(a => a.name).join(", ")} style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  deload: {deloads.map(a => a.name.split(" ")[0]).join(", ")}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ marginTop: 18 }}>
+        <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, marginBottom: 8 }}>This month</div>
+        {agenda.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted }}>No plan ends or block starts this month.</div>}
+        {agenda.map(({ d, ev }, i) => (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, borderBottom: `1px solid ${C.border}` }}>
+            <button onClick={() => onOpenAthlete(ev.a.id)} style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", padding: "8px 2px", cursor: "pointer" }}>
+              <span style={{ ...mono, fontSize: 11, color: C.muted, width: 70, flexShrink: 0 }}>{d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
+              <span style={{ width: 8, height: 8, borderRadius: 2, flexShrink: 0, background: ev.kind === "end" ? endColor(ev.daysLeft) : C.purple }} />
+              <span style={{ fontSize: 13, color: C.white }}>{ev.kind === "end" ? `${ev.a.name}: ${ev.custom ? "plan ends (set by you)" : "last programmed day"}` : `${ev.a.name}: ${ev.label} starts`}</span>
+            </button>
+            {ev.kind === "end" && onPlanChange && <EndDateEdit plan={plans[ev.a.id]} value={key(d)} custom={ev.custom} onSave={(v) => onPlanChange(ev.a.id, { ...plans[ev.a.id], calendarEnd: v })} />}
+          </div>
+        ))}
+        {(() => {
+          const shown = new Set();
+          const dl = days.filter(d => d.getMonth() === first.getMonth()).flatMap(d => (deloadByDay[key(d)] || []))
+            .filter(a => (shown.has(a.id) ? false : (shown.add(a.id), true)));
+          return dl.length ? <div style={{ ...mono, fontSize: 11, color: C.muted, marginTop: 10 }}>Deload weeks this month: {dl.map(a => a.name).join(", ")}</div> : null;
+        })()}
+        {undated.length > 0 && (
+          <div style={{ ...mono, fontSize: 11, color: C.muted, marginTop: 10 }}>
+            Not on the calendar (no block start or pinned week date): {undated.map(a => a.name).join(", ")}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function AthleteLogsPage({ athletes, getVolumeMultiplier }) {
   const [logs, setLogs] = React.useState({});
   const [loading, setLoading] = React.useState(true);
@@ -7163,6 +7350,11 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   const [draftCreds, setDraftCreds] = useState({});
   const [savingPw, setSavingPw] = useState(false);
 
+  // Names-only roster: collapses athlete cards to just the name (+ unread dot).
+  // Remembered per device.
+  const [namesOnly, setNamesOnly] = useState(() => { try { return localStorage.getItem("rp_names_only") === "1"; } catch (_) { return false; } });
+  const toggleNamesOnly = () => setNamesOnly(v => { const n = !v; try { localStorage.setItem("rp_names_only", n ? "1" : "0"); } catch (_) {} return n; });
+
   const selected = selectedId === TEMPLATE_CREATOR_ID
     ? { id: TEMPLATE_CREATOR_ID, name: "Template Creator", type: "Adult Recreational", level: "" }
     : selectedId === VOLUME_TIERS_PAGE_ID
@@ -7171,6 +7363,8 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
         ? { id: SIMULATOR_PAGE_ID, name: "Simulator" }
         : selectedId === ATHLETE_LOGS_PAGE_ID
           ? { id: ATHLETE_LOGS_PAGE_ID, name: "Athlete Logs" }
+          : selectedId === CALENDAR_PAGE_ID
+            ? { id: CALENDAR_PAGE_ID, name: "Calendar" }
           : athletes.find(a => a.id === selectedId);
   const btnS = (active) => ({ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, padding: "6px 10px", borderRadius: 4, border: `1px solid ${active?C.orange:C.border}`, background: active?"rgba(61,158,122,0.1)":"none", color: active?C.orange:C.muted, cursor: "pointer" });
 
@@ -7253,7 +7447,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               {saved && <span style={{ ...mono, fontSize: 10, color: "#2aaa5e", marginRight: 4 }}>✓</span>}
               <button onClick={() => setMode("coach")} style={btnS(mode==="coach")}>Coach</button>
               <button onClick={() => setMode("athlete")} style={btnS(mode==="athlete")}>Athlete</button>
-              {selectedId === "bzmmql6" && <button onClick={() => setMode("fatigue")} style={btnS(mode==="fatigue")}>Volume</button>}
+              {SHOW_RECOVERY_TOOLS && selectedId === "bzmmql6" && <button onClick={() => setMode("fatigue")} style={btnS(mode==="fatigue")}>Volume</button>}
               {/* v42: inbox on mobile (was desktop-only) */}
               <div style={{ position: "relative", display: "inline-block" }}>
                 <button onClick={() => { setMobileMenuOpen(false); onOpenInbox(selectedId || null); }} title="Athlete notes" style={btnS(false)}>💬</button>
@@ -7289,8 +7483,8 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               {unreadComments?.length > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#c0392b", color: "#fff", borderRadius: "50%", width: 16, height: 16, fontSize: 9, display: "flex", alignItems: "center", justifyContent: "center" }}>{unreadComments.length}</span>}
             </div>
             {selectedId && <button onClick={openBackups} style={btnS(false)} title="Restore backup">↩ Backup</button>}
-            {selectedId && selectedId !== TEMPLATE_CREATOR_ID && selectedId !== VOLUME_TIERS_PAGE_ID && selectedId !== SIMULATOR_PAGE_ID && selectedId !== ATHLETE_LOGS_PAGE_ID && <button onClick={openArchiveModal} style={btnS(false)} title="Archive block">📦 Archive</button>}
-            {selectedId && selectedId !== TEMPLATE_CREATOR_ID && selectedId !== VOLUME_TIERS_PAGE_ID && selectedId !== SIMULATOR_PAGE_ID && selectedId !== ATHLETE_LOGS_PAGE_ID && <button onClick={openArchiveList} style={btnS(false)} title="View archives">🗂 Archives</button>}
+            {selectedId && selectedId !== TEMPLATE_CREATOR_ID && selectedId !== VOLUME_TIERS_PAGE_ID && selectedId !== SIMULATOR_PAGE_ID && selectedId !== ATHLETE_LOGS_PAGE_ID && selectedId !== CALENDAR_PAGE_ID && <button onClick={openArchiveModal} style={btnS(false)} title="Archive block">📦 Archive</button>}
+            {selectedId && selectedId !== TEMPLATE_CREATOR_ID && selectedId !== VOLUME_TIERS_PAGE_ID && selectedId !== SIMULATOR_PAGE_ID && selectedId !== ATHLETE_LOGS_PAGE_ID && selectedId !== CALENDAR_PAGE_ID && <button onClick={openArchiveList} style={btnS(false)} title="View archives">🗂 Archives</button>}
             {isAdmin && <button onClick={() => setShowCoaches(true)} style={btnS(false)}>Coaches</button>}
             {isAdmin && (() => {
               const realAthletes = athletes.filter(a => ![TEMPLATE_CREATOR_ID, VOLUME_TIERS_PAGE_ID, SIMULATOR_PAGE_ID, ATHLETE_LOGS_PAGE_ID].includes(a.id));
@@ -7307,7 +7501,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <div style={{ width: 1, height: 20, background: C.border }} />
             <button onClick={() => setMode("coach")} style={btnS(mode==="coach")}>Coach</button>
             <button onClick={() => setMode("athlete")} style={btnS(mode==="athlete")}>Athlete</button>
-            {selectedId === "bzmmql6" && <button onClick={() => setMode("fatigue")} style={btnS(mode==="fatigue")}>Volume</button>}
+            {SHOW_RECOVERY_TOOLS && selectedId === "bzmmql6" && <button onClick={() => setMode("fatigue")} style={btnS(mode==="fatigue")}>Volume</button>}
             <div style={{ width: 1, height: 20, background: C.border }} />
             <button onClick={onToggleDark} style={{ ...mono, fontSize: 10, padding: "6px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }} title="Toggle dark mode">{darkMode ? "☀︎" : "☾"}</button>
             <button onClick={onLogout} style={{ ...mono, fontSize: 10, padding: "6px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }}>↩</button>
@@ -7325,6 +7519,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           <div style={{ padding: "12px 8px 10px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", minWidth: sidebarOpen ? 200 : 36 }}>
             {sidebarOpen && <span style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 2, color: C.muted, whiteSpace: "nowrap" }}>Athletes</span>}
             <div style={{ display: "flex", gap: 4, marginLeft: sidebarOpen ? 0 : "auto", marginRight: sidebarOpen ? 0 : "auto" }}>
+              {sidebarOpen && <button onClick={toggleNamesOnly} title={namesOnly ? "Show full athlete cards" : "Show names only"} style={{ ...mono, background: namesOnly ? "rgba(224,122,58,0.12)" : "none", border: `1px solid ${namesOnly ? C.orange : C.border}`, color: namesOnly ? C.orange : C.muted, height: 22, borderRadius: 4, cursor: "pointer", fontSize: 9, letterSpacing: 0.5, textTransform: "uppercase", padding: "0 6px", whiteSpace: "nowrap" }}>{namesOnly ? "Expand" : "Names"}</button>}
               {sidebarOpen && <button onClick={() => setShowAdd(true)} style={{ background: C.orange, border: "none", color: "#fff", width: 22, height: 22, borderRadius: 4, cursor: "pointer", fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>+</button>}
               <button onClick={() => setSidebarOpen(o => !o)} style={{ background: "none", border: `1px solid ${C.border}`, color: C.muted, width: 22, height: 22, borderRadius: 4, cursor: "pointer", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>{sidebarOpen ? "«" : "»"}</button>
             </div>
@@ -7338,6 +7533,14 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                   <div style={{ ...mono, fontSize: 10, color: C.muted }}>scratch pad → save as ★</div>
                 </button>
               </div>
+              {/* Calendar — fixed entry */}
+              <div style={{ marginBottom: 6 }}>
+                <button onClick={() => setSelectedId(CALENDAR_PAGE_ID)} style={{ width: "100%", textAlign: "left", background: selectedId===CALENDAR_PAGE_ID?"rgba(61,158,122,0.10)":"none", border: `1px solid ${selectedId===CALENDAR_PAGE_ID?C.orange:"rgba(61,158,122,0.3)"}`, borderRadius: 6, padding: "9px 12px", cursor: "pointer" }}>
+                  <div style={{ fontSize: 12, fontWeight: 500, color: C.orange, marginBottom: 2 }}>Calendar</div>
+                  <div style={{ ...mono, fontSize: 10, color: C.muted }}>plan ends, block starts, deloads</div>
+                </button>
+              </div>
+              {SHOW_RECOVERY_TOOLS && <>
               {/* Volume Tiers — fixed entry */}
               <div style={{ marginBottom: 6 }}>
                 <button onClick={() => setSelectedId(VOLUME_TIERS_PAGE_ID)} style={{ width: "100%", textAlign: "left", background: selectedId===VOLUME_TIERS_PAGE_ID?"rgba(224,122,58,0.10)":"none", border: `1px solid ${selectedId===VOLUME_TIERS_PAGE_ID?C.orange:"rgba(224,122,58,0.3)"}`, borderRadius: 6, padding: "9px 12px", cursor: "pointer" }}>
@@ -7358,18 +7561,19 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                   <div style={{ ...mono, fontSize: 10, color: C.muted }}>RecoverBuddy athletes — sleep, load, strength</div>
                 </button>
               </div>
+              </>}
               <div style={{ borderBottom: `1px solid ${C.border}`, marginBottom: 6 }} />
               {athletes.map(a => (
                 <div key={a.id} style={{ position: "relative", marginBottom: 2 }}
                   onMouseEnter={e => { const b=e.currentTarget.querySelector(".athlete-actions"); if(b) b.style.opacity="1"; }}
                   onMouseLeave={e => { const b=e.currentTarget.querySelector(".athlete-actions"); if(b) b.style.opacity="0"; }}>
-                  <button onClick={() => setSelectedId(a.id)} style={{ width: "100%", textAlign: "left", background: selectedId===a.id?C.gray2:"none", border: `1px solid ${selectedId===a.id?C.orange:"transparent"}`, borderRadius: 6, padding: "10px 52px 10px 12px", cursor: "pointer" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                  <button onClick={() => setSelectedId(a.id)} style={{ width: "100%", textAlign: "left", background: selectedId===a.id?C.gray2:"none", border: `1px solid ${selectedId===a.id?C.orange:"transparent"}`, borderRadius: 6, padding: namesOnly ? "7px 52px 7px 12px" : "10px 52px 10px 12px", cursor: "pointer" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: namesOnly ? 0 : 4 }}>
                       <div style={{ fontSize: 13, fontWeight: 500, color: C.white }}>{a.name}</div>
                       {unreadComments?.some(c => c.athlete_id === a.id) && <div style={{ width: 8, height: 8, borderRadius: "50%", background: C.orange, flexShrink: 0 }} />}
                     </div>
-                    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}><Badge type={a.type} /><span style={{ ...mono, fontSize: 10, color: C.muted }}>{a.level}</span></div>
-                    {plans[a.id]?.published?.length > 0 && (() => {
+                    {!namesOnly && <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}><Badge type={a.type} /><span style={{ ...mono, fontSize: 10, color: C.muted }}>{a.level}</span></div>}
+                    {!namesOnly && plans[a.id]?.published?.length > 0 && (() => {
                       // v31 roster alerts: visible-weeks-left + inactivity
                       const left = visibleWeeksLeft(plans[a.id]);
                       const la = activityMap[a.id];
@@ -7402,7 +7606,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                       );
                     })()}
                   </button>
-                  <div className="athlete-actions" style={{ position: "absolute", top: 8, right: 4, opacity: 0, display: "flex", gap: 2, transition: "opacity 0.15s" }}>
+                  <div className="athlete-actions" style={{ position: "absolute", top: namesOnly ? 4 : 8, right: 4, opacity: 0, display: "flex", gap: 2, transition: "opacity 0.15s" }}>
                     <button title="Edit athlete" onClick={() => setEditingAthlete(a)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 12, padding: "2px 5px" }}>✎</button>
                     <button title="Remove athlete" onClick={() => setConfirmDelete(a.id)} style={{ background: "none", border: "none", color: "#a05555", cursor: "pointer", fontSize: 13, padding: "2px 5px" }}>✕</button>
                   </div>
@@ -7417,11 +7621,16 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                 style={{ width: "100%", height: 32, background: selectedId===TEMPLATE_CREATOR_ID?"rgba(91,127,166,0.15)":"none", border: "none", borderLeft: `2px solid ${selectedId===TEMPLATE_CREATOR_ID?C.purple:"transparent"}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: selectedId===TEMPLATE_CREATOR_ID?C.purple:C.muted, fontSize: 10 }}>
                 ★
               </button>
-              <button onClick={() => { setSelectedId(VOLUME_TIERS_PAGE_ID); setSidebarOpen(true); }}
+              <button onClick={() => { setSelectedId(CALENDAR_PAGE_ID); setSidebarOpen(true); }}
+                title="Calendar"
+                style={{ width: "100%", height: 32, background: selectedId===CALENDAR_PAGE_ID?"rgba(61,158,122,0.15)":"none", border: "none", borderLeft: `2px solid ${selectedId===CALENDAR_PAGE_ID?C.orange:"transparent"}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: selectedId===CALENDAR_PAGE_ID?C.orange:C.muted, fontSize: 11 }}>
+                ▦
+              </button>
+              {SHOW_RECOVERY_TOOLS && <button onClick={() => { setSelectedId(VOLUME_TIERS_PAGE_ID); setSidebarOpen(true); }}
                 title="Volume Tiers"
                 style={{ width: "100%", height: 32, background: selectedId===VOLUME_TIERS_PAGE_ID?"rgba(224,122,58,0.15)":"none", border: "none", borderLeft: `2px solid ${selectedId===VOLUME_TIERS_PAGE_ID?C.orange:"transparent"}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: selectedId===VOLUME_TIERS_PAGE_ID?C.orange:C.muted, fontSize: 10 }}>
                 ⚖
-              </button>
+              </button>}
               {athletes.map(a => (
                 <button key={a.id} onClick={() => { setSelectedId(a.id); setSidebarOpen(true); }}
                   title={a.name}
@@ -7445,6 +7654,8 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <VolumeTiersPage athletes={athletes} onUpdateAthlete={onUpdateAthlete} />
           ) : selectedId === SIMULATOR_PAGE_ID ? (
             <SimulatorPage />
+          ) : selectedId === CALENDAR_PAGE_ID ? (
+            <CoachCalendarPage athletes={athletes} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} />
           ) : selectedId === ATHLETE_LOGS_PAGE_ID ? (
             <AthleteLogsPage athletes={athletes} getVolumeMultiplier={getVolumeMultiplier} />
           ) : mode === "coach" ? (
@@ -7540,29 +7751,29 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                 {["Youth Comp","Adult Performance","Adult Recreational"].map(t => <option key={t}>{t}</option>)}
               </select>
             </div>
-            <div style={{ marginBottom: 14 }}>
+            {SHOW_RECOVERY_TOOLS && <div style={{ marginBottom: 14 }}>
               <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, color: C.muted, marginBottom: 5 }}>Volume Tier</div>
               <select value={editingAthlete.volume_tier || DEFAULT_VOLUME_TIER} onChange={e => setEditingAthlete(p=>({...p,volume_tier:e.target.value}))} style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "9px 12px", color: C.white, fontSize: 13, outline: "none" }}>
                 {VOLUME_TIERS.map(t => <option key={t.id} value={t.id}>{t.label} ({t.multiplier}×)</option>)}
               </select>
-            </div>
+            </div>}
             <div style={{ marginBottom: 18 }}>
               <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, color: C.muted, marginBottom: 8 }}>Features</div>
               <label style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8, cursor: "pointer" }}>
                 <input type="checkbox" checked={editingAthlete.has_plan !== false} onChange={e => setEditingAthlete(p => ({ ...p, has_plan: e.target.checked }))} />
                 <span style={{ fontSize: 13, color: C.white }}>Training plan</span>
               </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: !isAdmin && !editingAthlete.has_recoverbuddy ? "default" : "pointer", opacity: !isAdmin ? 0.6 : 1 }}>
+              {SHOW_RECOVERY_TOOLS && <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: !isAdmin && !editingAthlete.has_recoverbuddy ? "default" : "pointer", opacity: !isAdmin ? 0.6 : 1 }}>
                 <input type="checkbox" checked={!!editingAthlete.has_recoverbuddy} disabled={!isAdmin} onChange={e => setEditingAthlete(p => ({ ...p, has_recoverbuddy: e.target.checked }))} />
                 <span style={{ fontSize: 13, color: C.white }}>RecoverBuddy {!isAdmin && <span style={{ ...mono, fontSize: 9, color: C.muted, marginLeft: 6 }}>(admin only)</span>}</span>
-              </label>
+              </label>}
               <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 6 }}>At least one feature must be enabled.</div>
             </div>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button onClick={() => setEditingAthlete(null)} style={{ ...mono, fontSize: 11, padding: "8px 14px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>Cancel</button>
               <button onClick={() => {
                 if (!editingAthlete.name.trim()) return;
-                if (editingAthlete.has_plan === false && !editingAthlete.has_recoverbuddy) { alert("Enable at least one feature (Training plan or RecoverBuddy)."); return; }
+                if (editingAthlete.has_plan === false && !editingAthlete.has_recoverbuddy) { alert(SHOW_RECOVERY_TOOLS ? "Enable at least one feature (Training plan or RecoverBuddy)." : "Training plan must be enabled."); return; }
                 onUpdateAthlete({ ...editingAthlete, has_plan: editingAthlete.has_plan !== false, has_recoverbuddy: !!editingAthlete.has_recoverbuddy });
                 setEditingAthlete(null);
               }} style={{ ...mono, fontSize: 11, padding: "8px 16px", background: C.orange, border: "none", borderRadius: 5, color: "#fff", cursor: "pointer" }}>Save</button>
@@ -7587,31 +7798,31 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                 {["Youth Comp","Adult Performance","Adult Recreational"].map(t => <option key={t}>{t}</option>)}
               </select>
             </div>
-            <div style={{ marginBottom: 14 }}>
+            {SHOW_RECOVERY_TOOLS && <div style={{ marginBottom: 14 }}>
               <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, color: C.muted, marginBottom: 5 }}>Volume Tier</div>
               <select value={newAthlete.volume_tier || DEFAULT_VOLUME_TIER} onChange={e => setNewAthlete(p=>({...p,volume_tier:e.target.value}))} style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "9px 12px", color: C.white, fontSize: 13, outline: "none" }}>
                 {VOLUME_TIERS.map(t => <option key={t.id} value={t.id}>{t.label} ({t.multiplier}×)</option>)}
               </select>
-            </div>
+            </div>}
             <div style={{ marginBottom: 18 }}>
               <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, color: C.muted, marginBottom: 8 }}>Features</div>
               <label style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8, cursor: "pointer" }}>
                 <input type="checkbox" checked={newAthlete.has_plan !== false} onChange={e => setNewAthlete(p => ({ ...p, has_plan: e.target.checked }))} />
                 <span style={{ fontSize: 13, color: C.white }}>Training plan</span>
               </label>
-              {isAdmin && (
+              {SHOW_RECOVERY_TOOLS && isAdmin && (
                 <label style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
                   <input type="checkbox" checked={!!newAthlete.has_recoverbuddy} onChange={e => setNewAthlete(p => ({ ...p, has_recoverbuddy: e.target.checked }))} />
                   <span style={{ fontSize: 13, color: C.white }}>RecoverBuddy</span>
                 </label>
               )}
-              <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 6 }}>RecoverBuddy adds the onboarding survey and recovery-only mode. At least one feature must be enabled.</div>
+              <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 6 }}>{SHOW_RECOVERY_TOOLS ? "RecoverBuddy adds the onboarding survey and recovery-only mode. " : ""}At least one feature must be enabled.</div>
             </div>
             <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
               <button onClick={() => setShowAdd(false)} style={{ ...mono, fontSize: 11, padding: "8px 14px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>Cancel</button>
               <button onClick={() => {
                 if (!newAthlete.name.trim()) return;
-                if (newAthlete.has_plan === false && !newAthlete.has_recoverbuddy) { alert("Enable at least one feature (Training plan or RecoverBuddy)."); return; }
+                if (newAthlete.has_plan === false && !newAthlete.has_recoverbuddy) { alert(SHOW_RECOVERY_TOOLS ? "Enable at least one feature (Training plan or RecoverBuddy)." : "Training plan must be enabled."); return; }
                 onAddAthlete({ id: uid(), ...newAthlete, volume_tier: newAthlete.volume_tier || DEFAULT_VOLUME_TIER, has_plan: newAthlete.has_plan !== false, has_recoverbuddy: !!newAthlete.has_recoverbuddy, coach_id: coachId || 'admin' });
                 setShowAdd(false);
                 setNewAthlete({ name: "", type: "Youth Comp", level: "", volume_tier: DEFAULT_VOLUME_TIER, has_plan: true, has_recoverbuddy: false });
