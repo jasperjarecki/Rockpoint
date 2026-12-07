@@ -6215,10 +6215,13 @@ function SimulatorPage() {
 const CALENDAR_HIDDEN_IDS = new Set(["a1", "a2", "a3", "test001", "bzmmql6", "3c1r1vn", "wxf9lhl"]);
 // Plans not yet written: a start / due date to show until weeks are published.
 // plan.calendarStart (if set) wins over these defaults.
-const CALENDAR_START_DEFAULTS = { "qpeurqv": "2026-12-08" }; // Gabe Sampliner
+const CALENDAR_START_DEFAULTS = {};
 // Coach's own calendar markers (the + button). Stored as JSON in coach_notes under
 // "<coachKey>:calendar-markers", so no new table. Used until the first save:
-const DEFAULT_CALENDAR_MARKERS = [{ id: "kristen-fiore-start", date: "2026-12-08", text: "Kristen Fiore: new plan starts (plan due)" }];
+const DEFAULT_CALENDAR_MARKERS = [
+  { id: "gabe-sampliner-start", date: "2026-12-08", text: "Gabe Sampliner: base plan starts (plan due)" },
+  { id: "kristen-fiore-start", date: "2026-12-08", text: "Kristen Fiore: base plan starts (plan due)" },
+];
 const calendarMarkersKey = k => `${k}:calendar-markers`;
 function calendarAthletesFor(athletes, isAdmin) {
   if (!isAdmin) return athletes;
