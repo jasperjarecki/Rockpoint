@@ -6209,6 +6209,19 @@ function SimulatorPage() {
 // Set or cleared from the "This month" list; stored inside the plan JSON.
 // Ends set in code (Dec 2026, Jasper's call): used when the plan has no
 // calendarEnd of its own. Editing the date in the calendar replaces it.
+// Coach calendar: the admin account sees every coach's athletes elsewhere, but the
+// calendar only shows the admin's own roster (coach_id "admin" or unassigned).
+// These ids are test, sample or old rows kept out of the calendar.
+const CALENDAR_HIDDEN_IDS = new Set(["a1", "a2", "a3", "test001", "bzmmql6", "3c1r1vn", "wxf9lhl"]);
+// Plans not yet written: a start / due date to show until weeks are published.
+// plan.calendarStart (if set) wins over these defaults.
+const CALENDAR_START_DEFAULTS = { "qpeurqv": "2026-12-08" }; // Gabe Sampliner
+// Athletes not in the app yet, shown on the calendar only (no plan to open).
+const CALENDAR_OFF_APP = [{ id: "offapp-kristen-fiore", name: "Kristen Fiore", start: "2026-12-08" }];
+function calendarAthletesFor(athletes, isAdmin) {
+  if (!isAdmin) return athletes;
+  return athletes.filter(a => (!a.coach_id || a.coach_id === "admin") && !CALENDAR_HIDDEN_IDS.has(a.id));
+}
 const CALENDAR_END_DEFAULTS = { "6dhmy18": "2026-12-13" }; // Amelia Bowman
 function planWeekStarts(plan) {
   const n = plan?.weeks?.length || 0;
@@ -6259,7 +6272,11 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
     athletes.forEach(a => {
       const plan = plans[a.id];
       const pub = (plan?.published || []).slice().sort((x, y) => x - y);
-      if (!plan?.weeks?.length || !pub.length) return;
+      if (!plan?.weeks?.length || !pub.length) {
+        const s0 = plan?.calendarStart || CALENDAR_START_DEFAULTS[a.id] || "";
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s0)) push(byDay, s0, { kind: "due", a });
+        return;
+      }
       const starts = planWeekStarts(plan);
       const endStr = plan.calendarEnd != null ? plan.calendarEnd : (CALENDAR_END_DEFAULTS[a.id] || "");
       const custom = /^\d{4}-\d{2}-\d{2}$/.test(endStr) ? parseLocalDate(endStr) : null;
@@ -6278,6 +6295,7 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
         }
       });
     });
+    CALENDAR_OFF_APP.forEach(o => push(byDay, o.start, { kind: "due", a: o, offApp: true }));
     return { byDay, deloadByDay, undated };
   }, [athletes, plans]);
 
@@ -6291,15 +6309,21 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
   const monthLabel = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
 
   const endColor = n => n < 0 ? C.gray3 : n <= 7 ? "#c0392b" : n <= 14 ? "#b07d2b" : C.orange;
+  const DUE_COLOR = "#2e8b6e";
+  const evColor = ev => ev.kind === "end" ? endColor(ev.daysLeft) : ev.kind === "due" ? DUE_COLOR : C.purple;
+  const evText = ev => ev.kind === "end" ? `${ev.a.name}: ${ev.custom ? "plan ends (set by you)" : "last programmed day"}`
+    : ev.kind === "due" ? `${ev.a.name}: new plan starts (plan due)${ev.offApp ? " · not in the app yet" : ""}`
+    : `${ev.a.name}: ${ev.label} starts`;
+  const openEv = ev => { if (!ev.offApp) onOpenAthlete(ev.a.id); };
   const chip = (ev, i) => {
     const isEnd = ev.kind === "end";
-    const bg = isEnd ? endColor(ev.daysLeft) : C.purple;
+    const bg = evColor(ev);
     const fn = ev.a.name.split(" ")[0];
-    const text = isEnd ? `${fn} ends` : `${fn}: ${ev.label}`;
+    const text = isEnd ? `${fn} ends` : ev.kind === "due" ? `${fn} starts` : `${fn}: ${ev.label}`;
     return (
-      <button key={i} onClick={() => onOpenAthlete(ev.a.id)} title={isEnd ? `${ev.a.name}: last programmed day` : `${ev.a.name}: ${ev.label} starts`}
-        style={{ ...mono, display: "block", width: "100%", textAlign: "left", fontSize: isMobile ? 8 : 10, lineHeight: 1.3, padding: isMobile ? "1px 3px" : "2px 5px", marginTop: 2, borderRadius: 3, border: "none", background: bg, color: isEnd && ev.daysLeft < 0 ? C.muted : "#fff", cursor: "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-        {isEnd ? "⏹ " : "▶ "}{text}
+      <button key={i} onClick={() => openEv(ev)} title={evText(ev)}
+        style={{ ...mono, display: "block", width: "100%", textAlign: "left", fontSize: isMobile ? 8 : 10, lineHeight: 1.3, padding: isMobile ? "1px 3px" : "2px 5px", marginTop: 2, borderRadius: 3, border: "none", background: bg, color: isEnd && ev.daysLeft < 0 ? C.muted : "#fff", cursor: ev.offApp ? "default" : "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        {isEnd ? "⏹ " : ev.kind === "due" ? "✚ " : "▶ "}{text}
       </button>
     );
   };
@@ -6322,6 +6346,7 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
         <span><span style={{ color: "#c0392b" }}>■</span> ends ≤7 days</span>
         <span><span style={{ color: "#b07d2b" }}>■</span> ends ≤14 days</span>
         <span><span style={{ color: C.purple }}>■</span> block starts</span>
+        <span><span style={{ color: "#2e8b6e" }}>■</span> new plan due</span>
         <span><span style={{ color: C.muted, opacity: 0.5 }}>■</span> deload week</span>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
@@ -6350,13 +6375,13 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
 
       <div style={{ marginTop: 18 }}>
         <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, marginBottom: 8 }}>This month</div>
-        {agenda.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted }}>No plan ends or block starts this month.</div>}
+        {agenda.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted }}>No plan ends, starts or due plans this month.</div>}
         {agenda.map(({ d, ev }, i) => (
           <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, borderBottom: `1px solid ${C.border}` }}>
-            <button onClick={() => onOpenAthlete(ev.a.id)} style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", padding: "8px 2px", cursor: "pointer" }}>
+            <button onClick={() => openEv(ev)} style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", padding: "8px 2px", cursor: ev.offApp ? "default" : "pointer" }}>
               <span style={{ ...mono, fontSize: 11, color: C.muted, width: 70, flexShrink: 0 }}>{d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
-              <span style={{ width: 8, height: 8, borderRadius: 2, flexShrink: 0, background: ev.kind === "end" ? endColor(ev.daysLeft) : C.purple }} />
-              <span style={{ fontSize: 13, color: C.white }}>{ev.kind === "end" ? `${ev.a.name}: ${ev.custom ? "plan ends (set by you)" : "last programmed day"}` : `${ev.a.name}: ${ev.label} starts`}</span>
+              <span style={{ width: 8, height: 8, borderRadius: 2, flexShrink: 0, background: evColor(ev) }} />
+              <span style={{ fontSize: 13, color: C.white }}>{evText(ev)}</span>
             </button>
             {ev.kind === "end" && onPlanChange && <EndDateEdit plan={plans[ev.a.id]} value={key(d)} custom={ev.custom} onSave={(v) => onPlanChange(ev.a.id, { ...plans[ev.a.id], calendarEnd: v })} />}
           </div>
@@ -7690,7 +7715,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           ) : selectedId === SIMULATOR_PAGE_ID ? (
             <SimulatorPage />
           ) : selectedId === CALENDAR_PAGE_ID ? (
-            <CoachCalendarPage athletes={athletes} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} />
+            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin)} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} />
           ) : selectedId === ATHLETE_LOGS_PAGE_ID ? (
             <AthleteLogsPage athletes={athletes} getVolumeMultiplier={getVolumeMultiplier} />
           ) : mode === "coach" ? (
