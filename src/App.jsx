@@ -6216,8 +6216,10 @@ const CALENDAR_HIDDEN_IDS = new Set(["a1", "a2", "a3", "test001", "bzmmql6", "3c
 // Plans not yet written: a start / due date to show until weeks are published.
 // plan.calendarStart (if set) wins over these defaults.
 const CALENDAR_START_DEFAULTS = { "qpeurqv": "2026-12-08" }; // Gabe Sampliner
-// Athletes not in the app yet, shown on the calendar only (no plan to open).
-const CALENDAR_OFF_APP = [{ id: "offapp-kristen-fiore", name: "Kristen Fiore", start: "2026-12-08" }];
+// Coach's own calendar markers (the + button). Stored as JSON in coach_notes under
+// "<coachKey>:calendar-markers", so no new table. Used until the first save:
+const DEFAULT_CALENDAR_MARKERS = [{ id: "kristen-fiore-start", date: "2026-12-08", text: "Kristen Fiore: new plan starts (plan due)" }];
+const calendarMarkersKey = k => `${k}:calendar-markers`;
 function calendarAthletesFor(athletes, isAdmin) {
   if (!isAdmin) return athletes;
   return athletes.filter(a => (!a.coach_id || a.coach_id === "admin") && !CALENDAR_HIDDEN_IDS.has(a.id));
@@ -6259,11 +6261,33 @@ function EndDateEdit({ value, custom, onSave }) {
   );
 }
 
-function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
+function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coachKey = "admin" }) {
   const isMobile = useIsMobile();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
   const key = d => d.toLocaleDateString("en-CA");
+  // Coach's own markers.
+  const [markers, setMarkers] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [newDate, setNewDate] = useState(() => key(today));
+  const [newText, setNewText] = useState("");
+  useEffect(() => {
+    let alive = true;
+    dbGetCoachNote(calendarMarkersKey(coachKey)).then(body => {
+      if (!alive) return;
+      if (!body) { setMarkers(DEFAULT_CALENDAR_MARKERS); return; }
+      try { const v = JSON.parse(body); setMarkers(Array.isArray(v) ? v : []); } catch (e) { setMarkers([]); }
+    });
+    return () => { alive = false; };
+  }, [coachKey]);
+  const saveMarkers = next => { setMarkers(next); dbSaveCoachNote(calendarMarkersKey(coachKey), JSON.stringify(next)); };
+  const addMarker = () => {
+    const text = newText.trim();
+    if (!text || !/^\d{4}-\d{2}-\d{2}$/.test(newDate)) return;
+    saveMarkers([...(markers || []), { id: uid(), date: newDate, text }]);
+    setNewText(""); setAdding(false);
+  };
+  const removeMarker = id => saveMarkers((markers || []).filter(m => m.id !== id));
   const add = (d, days) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
 
   const { byDay, deloadByDay, undated } = React.useMemo(() => {
@@ -6295,9 +6319,9 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
         }
       });
     });
-    CALENDAR_OFF_APP.forEach(o => push(byDay, o.start, { kind: "due", a: o, offApp: true }));
+    (markers || []).forEach(m => { if (/^\d{4}-\d{2}-\d{2}$/.test(m.date || "")) push(byDay, m.date, { kind: "marker", m, a: { id: m.id, name: m.text || "" } }); });
     return { byDay, deloadByDay, undated };
-  }, [athletes, plans]);
+  }, [athletes, plans, markers]);
 
   // Grid: weeks start Monday.
   const first = cursor;
@@ -6310,20 +6334,22 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
 
   const endColor = n => n < 0 ? C.gray3 : n <= 7 ? "#c0392b" : n <= 14 ? "#b07d2b" : C.orange;
   const DUE_COLOR = "#2e8b6e";
-  const evColor = ev => ev.kind === "end" ? endColor(ev.daysLeft) : ev.kind === "due" ? DUE_COLOR : C.purple;
+  const MARKER_COLOR = "#5b6b7d";
+  const evColor = ev => ev.kind === "end" ? endColor(ev.daysLeft) : ev.kind === "due" ? DUE_COLOR : ev.kind === "marker" ? MARKER_COLOR : C.purple;
   const evText = ev => ev.kind === "end" ? `${ev.a.name}: ${ev.custom ? "plan ends (set by you)" : "last programmed day"}`
-    : ev.kind === "due" ? `${ev.a.name}: new plan starts (plan due)${ev.offApp ? " · not in the app yet" : ""}`
+    : ev.kind === "due" ? `${ev.a.name}: new plan starts (plan due)`
+    : ev.kind === "marker" ? ev.m.text
     : `${ev.a.name}: ${ev.label} starts`;
-  const openEv = ev => { if (!ev.offApp) onOpenAthlete(ev.a.id); };
+  const openEv = ev => { if (ev.kind !== "marker") onOpenAthlete(ev.a.id); };
   const chip = (ev, i) => {
     const isEnd = ev.kind === "end";
     const bg = evColor(ev);
     const fn = ev.a.name.split(" ")[0];
-    const text = isEnd ? `${fn} ends` : ev.kind === "due" ? `${fn} starts` : `${fn}: ${ev.label}`;
+    const text = isEnd ? `${fn} ends` : ev.kind === "due" ? `${fn} starts` : ev.kind === "marker" ? ev.m.text : `${fn}: ${ev.label}`;
     return (
       <button key={i} onClick={() => openEv(ev)} title={evText(ev)}
-        style={{ ...mono, display: "block", width: "100%", textAlign: "left", fontSize: isMobile ? 8 : 10, lineHeight: 1.3, padding: isMobile ? "1px 3px" : "2px 5px", marginTop: 2, borderRadius: 3, border: "none", background: bg, color: isEnd && ev.daysLeft < 0 ? C.muted : "#fff", cursor: ev.offApp ? "default" : "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-        {isEnd ? "⏹ " : ev.kind === "due" ? "✚ " : "▶ "}{text}
+        style={{ ...mono, display: "block", width: "100%", textAlign: "left", fontSize: isMobile ? 8 : 10, lineHeight: 1.3, padding: isMobile ? "1px 3px" : "2px 5px", marginTop: 2, borderRadius: 3, border: "none", background: bg, color: isEnd && ev.daysLeft < 0 ? C.muted : "#fff", cursor: ev.kind === "marker" ? "default" : "pointer", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        {isEnd ? "⏹ " : ev.kind === "due" ? "✚ " : ev.kind === "marker" ? "● " : "▶ "}{text}
       </button>
     );
   };
@@ -6340,13 +6366,25 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
           <button style={navBtn} onClick={() => setCursor(c => new Date(c.getFullYear(), c.getMonth() - 1, 1))}>‹</button>
           <button style={navBtn} onClick={() => setCursor(new Date(today.getFullYear(), today.getMonth(), 1))}>Today</button>
           <button style={navBtn} onClick={() => setCursor(c => new Date(c.getFullYear(), c.getMonth() + 1, 1))}>›</button>
+          <button style={{ ...navBtn, background: C.orange, border: "none", color: "#fff", fontWeight: 700 }} title="Add a marker" onClick={() => setAdding(v => !v)}>+</button>
         </div>
       </div>
+      {adding && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 12, padding: 10, border: `1px solid ${C.border}`, borderRadius: 8, background: C.gray2 }}>
+          <input type="date" value={newDate} onChange={e => setNewDate(e.target.value)}
+            style={{ ...mono, fontSize: 13, padding: "6px 8px", borderRadius: 5, border: `1px solid ${C.border}`, background: C.gray, color: C.white }} />
+          <input autoFocus value={newText} onChange={e => setNewText(e.target.value)} onKeyDown={e => e.key === "Enter" && addMarker()} placeholder="What's happening (e.g. Ice Fest)"
+            style={{ flex: 1, minWidth: 160, fontSize: 14, padding: "6px 8px", borderRadius: 5, border: `1px solid ${C.border}`, background: C.gray, color: C.white }} />
+          <button onClick={addMarker} disabled={!newText.trim()} style={{ ...navBtn, background: newText.trim() ? C.orange : C.gray3, border: "none", color: "#fff" }}>Add</button>
+          <button onClick={() => { setAdding(false); setNewText(""); }} style={navBtn}>Cancel</button>
+        </div>
+      )}
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10, ...mono, fontSize: 10, color: C.muted }}>
         <span><span style={{ color: "#c0392b" }}>■</span> ends ≤7 days</span>
         <span><span style={{ color: "#b07d2b" }}>■</span> ends ≤14 days</span>
         <span><span style={{ color: C.purple }}>■</span> block starts</span>
         <span><span style={{ color: "#2e8b6e" }}>■</span> new plan due</span>
+        <span><span style={{ color: "#5b6b7d" }}>■</span> your markers</span>
         <span><span style={{ color: C.muted, opacity: 0.5 }}>■</span> deload week</span>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
@@ -6375,14 +6413,15 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange }) {
 
       <div style={{ marginTop: 18 }}>
         <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, marginBottom: 8 }}>This month</div>
-        {agenda.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted }}>No plan ends, starts or due plans this month.</div>}
+        {agenda.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted }}>Nothing on the calendar this month.</div>}
         {agenda.map(({ d, ev }, i) => (
           <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, borderBottom: `1px solid ${C.border}` }}>
-            <button onClick={() => openEv(ev)} style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", padding: "8px 2px", cursor: ev.offApp ? "default" : "pointer" }}>
+            <button onClick={() => openEv(ev)} style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0, textAlign: "left", background: "none", border: "none", padding: "8px 2px", cursor: ev.kind === "marker" ? "default" : "pointer" }}>
               <span style={{ ...mono, fontSize: 11, color: C.muted, width: 70, flexShrink: 0 }}>{d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
               <span style={{ width: 8, height: 8, borderRadius: 2, flexShrink: 0, background: evColor(ev) }} />
               <span style={{ fontSize: 13, color: C.white }}>{evText(ev)}</span>
             </button>
+            {ev.kind === "marker" && <button onClick={() => { if (window.confirm(`Remove "${ev.m.text}"?`)) removeMarker(ev.m.id); }} title="Remove marker" style={{ ...mono, fontSize: 12, padding: "4px 8px", background: "none", border: `1px solid ${C.border}`, borderRadius: 4, color: C.muted, cursor: "pointer", flexShrink: 0 }}>✕</button>}
             {ev.kind === "end" && onPlanChange && <EndDateEdit plan={plans[ev.a.id]} value={key(d)} custom={ev.custom} onSave={(v) => onPlanChange(ev.a.id, { ...plans[ev.a.id], calendarEnd: v })} />}
           </div>
         ))}
@@ -7715,7 +7754,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           ) : selectedId === SIMULATOR_PAGE_ID ? (
             <SimulatorPage />
           ) : selectedId === CALENDAR_PAGE_ID ? (
-            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin)} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} />
+            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin)} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} />
           ) : selectedId === ATHLETE_LOGS_PAGE_ID ? (
             <AthleteLogsPage athletes={athletes} getVolumeMultiplier={getVolumeMultiplier} />
           ) : mode === "coach" ? (
