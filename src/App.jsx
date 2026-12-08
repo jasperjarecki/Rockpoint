@@ -5845,6 +5845,167 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
 
 // ── LOGIN ─────────────────────────────────────────────────────────────────────
 
+// ── ADD TO HOME SCREEN PROMPT (athlete side) ─────────────────────────────────
+// Athletes who open the app in a browser tab (not the home-screen app) get a
+// one-time sheet with steps to save it to their home screen, fitted to their
+// phone and browser. "Not now" hides it for 7 days; "I've added it" hides it
+// for good in that browser. Never shown in the coach view, the coach's athlete
+// preview, on desktop, or inside the installed app. Add ?installhelp to the
+// URL to see it anyway (ignores dismissals and desktop) for checking.
+let _deferredInstallPrompt = null;
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); _deferredInstallPrompt = e; window.dispatchEvent(new Event("rp-installprompt")); });
+  window.addEventListener("appinstalled", () => { _deferredInstallPrompt = null; try { localStorage.setItem("rp_a2hs_done", "1"); } catch (_) {} });
+}
+function isStandaloneApp() {
+  try {
+    if (window.matchMedia) {
+      for (const m of ["standalone", "fullscreen", "minimal-ui", "window-controls-overlay"]) {
+        if (window.matchMedia(`(display-mode: ${m})`).matches) return true;
+      }
+    }
+  } catch (_) {}
+  if (window.navigator.standalone === true) return true; // iOS home-screen app
+  if ((document.referrer || "").startsWith("android-app://")) return true;
+  return false;
+}
+function detectInstallEnv() {
+  const ua = navigator.userAgent || "";
+  const iPadOS = /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+  const ios = /iPhone|iPad|iPod/.test(ua) || iPadOS;
+  const android = /Android/i.test(ua);
+  const inApp = /Instagram|FBAN|FBAV|FB_IAB|FBIOS|Line\/|Snapchat|TikTok|musical_ly|BytedanceWebview|LinkedInApp|Twitter|WhatsApp|GSA\//i.test(ua) || (android && /; wv\)/.test(ua));
+  const iosSafari = ios && !inApp && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|DuckDuckGo|YaBrowser/.test(ua);
+  const samsung = android && /SamsungBrowser/.test(ua);
+  const firefox = /Firefox|FxiOS/.test(ua);
+  return { ios, android, inApp, iosSafari, samsung, firefox, mobile: ios || android };
+}
+const A2HS_SNOOZE_DAYS = 7;
+function installHelpForced() {
+  try { return new URLSearchParams(window.location.search).has("installhelp"); } catch (_) { return false; }
+}
+function shouldOfferInstall() {
+  if (typeof window === "undefined") return false;
+  if (installHelpForced()) return true;
+  if (isStandaloneApp()) return false;
+  if (!detectInstallEnv().mobile) return false;
+  try {
+    if (localStorage.getItem("rp_a2hs_done") === "1") return false;
+    const until = Number(localStorage.getItem("rp_a2hs_snooze") || 0);
+    if (until && Date.now() < until) return false;
+  } catch (_) {}
+  return true;
+}
+
+function ShareGlyph() {
+  return (
+    <svg width="14" height="16" viewBox="0 0 14 18" style={{ verticalAlign: "-2px", margin: "0 2px" }} aria-label="Share">
+      <path d="M7 1v10M3.5 4.5L7 1l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M4.5 7.5H2.5a1 1 0 0 0-1 1v7.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8.5a1 1 0 0 0-1-1h-2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function InstallPrompt({ hidden = false }) {
+  const [open, setOpen] = useState(false);
+  const [canPrompt, setCanPrompt] = useState(() => !!_deferredInstallPrompt);
+  const env = React.useMemo(() => (typeof window !== "undefined" ? detectInstallEnv() : {}), []);
+
+  useEffect(() => {
+    if (!shouldOfferInstall()) return;
+    const t = setTimeout(() => setOpen(true), installHelpForced() ? 300 : 2500);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    const onAvail = () => setCanPrompt(!!_deferredInstallPrompt);
+    const onInstalled = () => setOpen(false);
+    window.addEventListener("rp-installprompt", onAvail);
+    window.addEventListener("appinstalled", onInstalled);
+    let mq;
+    try { mq = window.matchMedia("(display-mode: standalone)"); mq.addEventListener?.("change", onInstalled); } catch (_) {}
+    return () => {
+      window.removeEventListener("rp-installprompt", onAvail);
+      window.removeEventListener("appinstalled", onInstalled);
+      try { mq?.removeEventListener?.("change", onInstalled); } catch (_) {}
+    };
+  }, []);
+
+  if (!open || hidden) return null;
+
+  const snooze = () => {
+    try { localStorage.setItem("rp_a2hs_snooze", String(Date.now() + A2HS_SNOOZE_DAYS * 86400000)); } catch (_) {}
+    setOpen(false);
+  };
+  const done = () => {
+    try { localStorage.setItem("rp_a2hs_done", "1"); } catch (_) {}
+    setOpen(false);
+  };
+  const install = async () => {
+    const p = _deferredInstallPrompt;
+    if (!p) return;
+    try {
+      p.prompt();
+      const choice = await p.userChoice;
+      _deferredInstallPrompt = null;
+      setCanPrompt(false);
+      if (choice?.outcome === "accepted") done();
+    } catch (_) {}
+  };
+
+  const B = ({ children }) => <b style={{ color: C.white, fontWeight: 700 }}>{children}</b>;
+  let steps;
+  let note = null;
+  if (env.inApp) {
+    steps = env.ios
+      ? [<>Tap <B>•••</B> or the compass icon and choose <B>Open in Safari</B> (or Open in browser).</>, <>In Safari, tap <B>Share</B> <ShareGlyph />, then <B>Add to Home Screen</B>.</>]
+      : [<>Tap <B>⋮</B> and choose <B>Open in Chrome</B> (or Open in browser).</>, <>In Chrome, tap <B>⋮</B>, then <B>Add to Home screen</B> or <B>Install app</B>.</>];
+    note = "You're viewing this inside another app, which can't save it to your home screen.";
+  } else if (env.ios) {
+    steps = env.iosSafari
+      ? [<>Tap the <B>Share</B> button <ShareGlyph /> in Safari's toolbar. On newer iPhones, tap <B>•••</B> first, then Share.</>,
+         <>Scroll down and tap <B>Add to Home Screen</B>. If you don't see it, tap <B>More</B> or <B>View More</B>.</>,
+         <>Tap <B>Add</B>. Then open Rock Point from your home screen.</>]
+      : [<>Tap the <B>Share</B> button <ShareGlyph /> (in Chrome it's in the address bar).</>,
+         <>Tap <B>Add to Home Screen</B>. If it isn't there, open this page in <B>Safari</B> and do it from there.</>,
+         <>Then open Rock Point from your home screen.</>];
+  } else if (env.samsung) {
+    steps = [<>Tap the <B>☰</B> menu at the bottom.</>, <>Tap <B>Add page to</B>, then <B>Home screen</B>.</>, <>Then open Rock Point from your home screen.</>];
+  } else if (env.firefox) {
+    steps = [<>Tap the <B>⋮</B> menu.</>, <>Tap <B>Install</B> or <B>Add to Home screen</B>.</>, <>Then open Rock Point from your home screen.</>];
+  } else {
+    steps = [<>Tap the <B>⋮</B> menu at the top right.</>, <>Tap <B>Install app</B> or <B>Add to Home screen</B>.</>, <>Then open Rock Point from your home screen.</>];
+  }
+
+  return (
+    <div onClick={snooze} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 9998, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+      <div role="dialog" aria-modal="true" aria-label="Add Rock Point to your home screen" onClick={(e) => e.stopPropagation()}
+        style={{ width: "100%", maxWidth: 480, background: C.gray, color: C.white, borderRadius: "16px 16px 0 0", padding: "20px 20px calc(20px + env(safe-area-inset-bottom, 0px))", boxShadow: "0 -8px 30px rgba(0,0,0,0.25)", boxSizing: "border-box" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
+          <img src="/icon-192.png" alt="" width="44" height="44" style={{ borderRadius: 10, flexShrink: 0 }} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ ...bebas, fontSize: 20, lineHeight: 1.2 }}>Add Rock Point to your home screen</div>
+            <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.muted, marginTop: 2 }}>It opens full screen like an app, one tap from your phone.</div>
+          </div>
+          <button type="button" onClick={snooze} aria-label="Close" style={{ background: "none", border: "none", color: C.muted, fontSize: 22, lineHeight: 1, cursor: "pointer", padding: 4, alignSelf: "flex-start" }}>×</button>
+        </div>
+        {note && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.white, background: C.gray2, borderRadius: 8, padding: "8px 10px", marginBottom: 10 }}>{note}</div>}
+        {canPrompt && !env.ios ? (
+          <button type="button" onClick={install} style={{ ...mono, width: "100%", fontSize: 14, padding: "13px 16px", borderRadius: 10, border: "none", background: C.orange, color: "#fff", cursor: "pointer", marginBottom: 6 }}>Install the app</button>
+        ) : (
+          <ol style={{ margin: "4px 0 6px", paddingLeft: 22, ...mono, fontWeight: 500, fontSize: 14, lineHeight: 1.5, color: C.muted }}>
+            {steps.map((s, i) => <li key={i} style={{ marginBottom: 8 }}>{s}</li>)}
+          </ol>
+        )}
+        {env.ios && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.muted, marginBottom: 12 }}>You'll sign in once more the first time you open it from your home screen.</div>}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" onClick={snooze} style={{ ...mono, flex: 1, fontSize: 13, padding: "11px 12px", borderRadius: 10, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Not now</button>
+          <button type="button" onClick={done} style={{ ...mono, flex: 1, fontSize: 13, padding: "11px 12px", borderRadius: 10, border: `1px solid ${C.border}`, background: canPrompt && !env.ios ? "none" : C.gray2, color: C.white, cursor: "pointer" }}>I've added it</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function LoginScreen({ athletes, credentials, coaches, onLoginAthlete, onLoginCoach, onLoginSubCoach }) {
   const [tab, setTab] = useState("athlete");
   const [selectedAthlete, setSelectedAthlete] = useState("");
@@ -8960,7 +9121,7 @@ function AppInner() {
     // setState during render is discouraged); here we just render nothing
     // for the single frame before that effect runs.
     if (!athlete) return null;
-    return <>{saveToast}{messagesPanel}<AthleteView athlete={athlete} plan={plans[session.athleteId]} progress={progress[session.athleteId] || {}}
+    return <>{saveToast}{messagesPanel}<InstallPrompt hidden={!!msgView} /><AthleteView athlete={athlete} plan={plans[session.athleteId]} progress={progress[session.athleteId] || {}}
       messages={messagesLoaded ? messages : undefined}
       onOpenMessages={(exId, hint) => openMessages(session.athleteId, exId, hint)}
       onProgressChange={(d, e, ep, cdk) => { dbTouchActivity(session.athleteId); updateProgress(session.athleteId, d, e, ep, cdk); }}
