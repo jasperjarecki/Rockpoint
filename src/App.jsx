@@ -1019,8 +1019,11 @@ async function dbGetCredentials() {
   return result;
 }
 async function dbUpsertCredential(athleteId, password) {
-  if (password) { await sb.from("credentials").upsert({ athlete_id: athleteId, password }); }
-  else { await sb.from("credentials").delete().eq("athlete_id", athleteId); }
+  // v46: surface failures so the Passwords sheet can say it didn't save.
+  const { error } = password
+    ? await sb.from("credentials").upsert({ athlete_id: athleteId, password })
+    : await sb.from("credentials").delete().eq("athlete_id", athleteId);
+  if (error) throw error;
 }
 async function dbGetCoachPassword() { const { data } = await sb.from("coach_settings").select("password").eq("id", 1).single(); return data?.password || ""; }
 async function dbSetCoachPassword(password) { await sb.from("coach_settings").upsert({ id: 1, password }); }
@@ -3733,9 +3736,19 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
 
   const [_activeWeekIdx, _setActiveWeekIdx] = useState(currentWeekIdx ?? publishedIndices[0] ?? 0);
   const [_activeDay, _setActiveDay] = useState(0);
-  const activeWeekIdx = sharedWeekIdx !== undefined ? sharedWeekIdx : _activeWeekIdx;
+  // v46 BUGFIX: the coach's "Athlete" preview shares its week/day index with
+  // the coach editor, and that index is NOT reset when the coach picks another
+  // athlete. Coming from someone on Week 3 to an athlete with one published
+  // week pointed at a week that doesn't exist — blank screen,
+  // and no week tabs to click out of it (tabs only render for 2+ weeks).
+  // The athlete view now only ever shows a PUBLISHED week; anything else falls
+  // back to this week. Same guard for a day index past the week's last day.
+  const _rawWeekIdx = sharedWeekIdx !== undefined ? sharedWeekIdx : _activeWeekIdx;
+  const activeWeekIdx = publishedIndices.includes(_rawWeekIdx) ? _rawWeekIdx : (currentWeekIdx ?? publishedIndices[0] ?? _rawWeekIdx);
   const setActiveWeekIdx = setSharedWeekIdx || _setActiveWeekIdx;
-  const activeDay = sharedDay !== undefined ? sharedDay : _activeDay;
+  const _rawDay = sharedDay !== undefined ? sharedDay : _activeDay;
+  const _daysInWeek = plan?.weeks?.[activeWeekIdx]?.days?.length ?? 0;
+  const activeDay = (_rawDay === "overflow" || (typeof _rawDay === "number" && _rawDay >= 0 && _rawDay < _daysInWeek)) ? _rawDay : 0;
   const setActiveDay = setSharedDay || _setActiveDay;
   const [showOverview, setShowOverview] = useState(false);
   const [showUpdate, setShowUpdate] = useState(false);
@@ -7451,6 +7464,12 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   const [draftCoachPw, setDraftCoachPw] = useState("");
   const [draftCreds, setDraftCreds] = useState({});
   const [savingPw, setSavingPw] = useState(false);
+  // v46: phone-friendly passwords. pwFocusId = athlete the sheet was opened
+  // for (shown first); pwFilter narrows the long list on a phone.
+  const [pwFocusId, setPwFocusId] = useState(null);
+  const [pwFilter, setPwFilter] = useState("");
+  const [pwError, setPwError] = useState("");
+  const coachPwLoaded = React.useRef(null); // admin password as fetched; null until loaded
 
   // Names-only roster: collapses athlete cards to just the name (+ unread dot).
   // Remembered per device.
@@ -7516,20 +7535,42 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
     onPlanChange(selectedId, backup.data);
     setShowBackups(false);
   };
-  const openPasswords = async () => {
-    const cp = await dbGetCoachPassword();
-    setDraftCoachPw(cp);
+  // v46: open the sheet right away (it used to wait on the admin-password
+  // fetch, so a slow or failed request on a phone meant nothing appeared).
+  const openPasswords = async (focusId = null) => {
     setDraftCreds({ ...credentials });
+    setPwFocusId(focusId && athletes.some(a => a.id === focusId) ? focusId : null);
+    setPwFilter("");
+    setPwError("");
+    coachPwLoaded.current = null;
+    setDraftCoachPw("");
     setShowPasswords(true);
+    if (isAdmin) {
+      try { const cp = await dbGetCoachPassword(); coachPwLoaded.current = cp; setDraftCoachPw(cp); } catch (_) {}
+    }
   };
   const savePasswords = async () => {
     setSavingPw(true);
-    if (isAdmin) await dbSetCoachPassword(draftCoachPw);
-    for (const [aId, pw] of Object.entries(draftCreds)) await dbUpsertCredential(aId, pw);
-    onUpdateCredentials(draftCreds);
-    onUpdateCoachPassword(draftCoachPw);
+    setPwError("");
+    try {
+      // Admin password: only when it loaded, was edited, and isn't blank.
+      const coachPwChanged = isAdmin && coachPwLoaded.current != null && draftCoachPw.trim() && draftCoachPw !== coachPwLoaded.current;
+      if (coachPwChanged) await dbSetCoachPassword(draftCoachPw);
+      // Only write what changed; trim stray spaces a phone keyboard adds.
+      const next = { ...credentials };
+      for (const [aId, raw] of Object.entries(draftCreds)) {
+        const pw = (raw || "").trim();
+        if (pw === (credentials[aId] || "")) continue;
+        await dbUpsertCredential(aId, pw);
+        if (pw) next[aId] = pw; else delete next[aId];
+      }
+      onUpdateCredentials(next);
+      if (coachPwChanged) onUpdateCoachPassword(draftCoachPw);
+      setShowPasswords(false);
+    } catch (e) {
+      setPwError("Couldn't save. Check your connection and try again.");
+    }
     setSavingPw(false);
-    setShowPasswords(false);
   };
 
   return (
@@ -7550,6 +7591,10 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <button onClick={() => setMode("coach")} style={btnS(mode==="coach")}>Coach</button>
               <button onClick={() => setMode("athlete")} style={btnS(mode==="athlete")}>Athlete</button>
               {SHOW_RECOVERY_TOOLS && selectedId === "bzmmql6" && <button onClick={() => setMode("fatigue")} style={btnS(mode==="fatigue")}>Volume</button>}
+              {/* v46: set this athlete's login password from the phone */}
+              {selected && athletes.some(a => a.id === selected.id) && (
+                <button onClick={() => { setMobileMenuOpen(false); openPasswords(selected.id); }} title={`${selected.name}'s password`} style={btnS(false)}>🔑</button>
+              )}
               {/* v42: inbox on mobile (was desktop-only) */}
               <div style={{ position: "relative", display: "inline-block" }}>
                 <button onClick={() => { setMobileMenuOpen(false); onOpenInbox(selectedId || null); }} title="Athlete notes" style={btnS(false)}>💬</button>
@@ -7563,7 +7608,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <div style={{ borderBottom: `1px solid ${C.border}`, background: C.gray2, padding: "10px 12px", display: "flex", flexWrap: "wrap", gap: 6, flexShrink: 0 }}>
               <button onClick={() => { undo(); }} disabled={!canUndo} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: canUndo ? C.white : C.gray3, cursor: canUndo ? "pointer" : "default" }}>↩ Undo</button>
               <button onClick={() => { redo(); }} disabled={!canRedo} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: canRedo ? C.white : C.gray3, cursor: canRedo ? "pointer" : "default" }}>↪ Redo</button>
-              <button onClick={() => { openPasswords(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>🔑 Passwords</button>
+              <button onClick={() => { openPasswords(selectedId); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>🔑 Passwords</button>
               {selectedId && <button onClick={() => { openBackups(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>↩ Backup</button>}
               {isAdmin && <button onClick={() => { setShowCoaches(true); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Coaches</button>}
               <button onClick={() => { openTemplates(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Templates</button>
@@ -7579,7 +7624,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             {saved && <span style={{ ...mono, fontSize: 10, color: "#2aaa5e" }}>✓</span>}
             <button onClick={undo} disabled={!canUndo} title="Undo" style={{ ...mono, fontSize: 13, padding: "4px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: canUndo ? C.muted : C.gray3, cursor: canUndo ? "pointer" : "default" }}>↩</button>
             <button onClick={redo} disabled={!canRedo} title="Redo" style={{ ...mono, fontSize: 13, padding: "4px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: canRedo ? C.muted : C.gray3, cursor: canRedo ? "pointer" : "default" }}>↪</button>
-            <button onClick={openPasswords} style={btnS(false)}>🔑</button>
+            <button onClick={() => openPasswords(selectedId)} style={btnS(false)}>🔑</button>
             <div style={{ position: "relative", display: "inline-block" }}>
               <button onClick={() => onOpenInbox(selectedId || null)} style={btnS(false)}>💬 Messages</button>
               {unreadComments?.length > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#c0392b", color: "#fff", borderRadius: "50%", width: 16, height: 16, fontSize: 9, display: "flex", alignItems: "center", justifyContent: "center" }}>{unreadComments.length}</span>}
@@ -8298,31 +8343,52 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
         </div>
       )}
 
-      {showPasswords && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 400, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
-          <div style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 10, width: 440, maxWidth: "100%", maxHeight: "85vh", overflow: "auto", padding: 28 }}>
-            <div style={{ ...bebas, fontSize: 22, marginBottom: 6 }}>Passwords</div>
-            <p style={{ ...mono, fontSize: 11, color: C.muted, marginBottom: 20 }}>Set passwords for athletes and coach access.</p>
-            {isAdmin && (
-              <div style={{ marginBottom: 20, paddingBottom: 20, borderBottom: `1px solid ${C.border}` }}>
-                <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Admin Password</div>
-                <input type="text" value={draftCoachPw} onChange={e => setDraftCoachPw(e.target.value)} placeholder="Set admin password..." style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "9px 12px", color: C.white, fontSize: 13, outline: "none" }} />
-              </div>
-            )}
-            <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 }}>Athlete Passwords</div>
-            {athletes.map(a => (
-              <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-                <div style={{ flex: 1, fontSize: 13, fontWeight: 500, color: C.white, minWidth: 100 }}>{a.name}</div>
-                <input type="text" value={draftCreds[a.id]||""} onChange={e => setDraftCreds(d=>({...d,[a.id]:e.target.value}))} placeholder="Set password..." style={{ flex: 1, background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "7px 10px", color: C.white, fontSize: 12, outline: "none", ...mono }} />
-              </div>
-            ))}
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 20 }}>
-              <button onClick={() => setShowPasswords(false)} style={{ ...mono, fontSize: 11, padding: "8px 14px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>Cancel</button>
-              <button onClick={savePasswords} disabled={savingPw} style={{ ...mono, fontSize: 11, padding: "8px 16px", background: C.orange, border: "none", borderRadius: 5, color: "#fff", cursor: "pointer" }}>{savingPw ? "Saving..." : "Save"}</button>
+      {showPasswords && (() => {
+        // v46: phone-friendly. Inputs at 16px (iOS zooms anything smaller and
+        // the PWA can't zoom back), no auto-capitalise/correct (iOS capitalised
+        // the first letter, which then failed the login), name above
+        // the box on phones, a filter, and Save pinned at the bottom so the
+        // keyboard can't hide it.
+        const pwInput = { width: "100%", boxSizing: "border-box", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: isMobile ? "11px 12px" : "7px 10px", color: C.white, fontSize: isMobile ? 16 : 12, outline: "none", ...mono };
+        const noAuto = { autoCapitalize: "none", autoCorrect: "off", spellCheck: false, autoComplete: "off" };
+        const q = pwFilter.trim().toLowerCase();
+        const focusA = pwFocusId ? athletes.find(a => a.id === pwFocusId) : null;
+        const rest = athletes.filter(a => a.id !== pwFocusId && (!q || (a.name || "").toLowerCase().includes(q)));
+        const row = (a, highlight) => (
+          <div key={a.id} style={{ display: "flex", flexDirection: isMobile ? "column" : "row", alignItems: isMobile ? "stretch" : "center", gap: isMobile ? 6 : 10, marginBottom: isMobile ? 14 : 10, ...(highlight ? { padding: 12, borderRadius: 8, border: `1px solid ${C.orange}`, background: "rgba(61,158,122,0.06)" } : {}) }}>
+            <div style={{ flex: isMobile ? "none" : 1, fontSize: isMobile ? 14 : 13, fontWeight: 500, color: C.white, minWidth: 100 }}>
+              {a.name}{!(draftCreds[a.id] || "").trim() && <span style={{ ...mono, fontSize: 10, color: "#a05555", marginLeft: 8 }}>no password</span>}
+            </div>
+            <input type="text" {...noAuto} value={draftCreds[a.id] || ""} onChange={e => setDraftCreds(d => ({ ...d, [a.id]: e.target.value }))} placeholder="Set password..." style={{ ...pwInput, flex: isMobile ? "none" : 1 }} />
+          </div>
+        );
+        return (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 400, display: "flex", alignItems: isMobile ? "stretch" : "center", justifyContent: "center", padding: isMobile ? 0 : 20 }}>
+          <div style={{ background: C.gray2, border: isMobile ? "none" : `1px solid ${C.border}`, borderRadius: isMobile ? 0 : 10, width: isMobile ? "100%" : 440, maxWidth: "100%", height: isMobile ? "100%" : "auto", maxHeight: isMobile ? "100%" : "85vh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            <div style={{ flex: 1, overflowY: "auto", WebkitOverflowScrolling: "touch", padding: isMobile ? "20px 16px 12px" : "28px 28px 12px" }}>
+              <div style={{ ...bebas, fontSize: 22, marginBottom: 6 }}>Passwords</div>
+              <p style={{ ...mono, fontSize: 11, color: C.muted, marginBottom: 20 }}>Set passwords for athletes and coach access.</p>
+              {focusA && row(focusA, true)}
+              {isAdmin && !focusA && (
+                <div style={{ marginBottom: 20, paddingBottom: 20, borderBottom: `1px solid ${C.border}` }}>
+                  <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Admin Password</div>
+                  <input type="text" {...noAuto} value={draftCoachPw} onChange={e => setDraftCoachPw(e.target.value)} placeholder="Set admin password..." style={pwInput} />
+                </div>
+              )}
+              <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, margin: focusA ? "8px 0 10px" : "0 0 10px" }}>{focusA ? "Other athletes" : "Athlete Passwords"}</div>
+              <input type="search" {...noAuto} value={pwFilter} onChange={e => setPwFilter(e.target.value)} placeholder="Find athlete..." style={{ ...pwInput, marginBottom: 14, background: "none" }} />
+              {rest.map(a => row(a, false))}
+              {rest.length === 0 && <p style={{ ...mono, fontSize: 11, color: C.muted }}>No athletes match.</p>}
+            </div>
+            <div style={{ flexShrink: 0, borderTop: `1px solid ${C.border}`, padding: isMobile ? "12px 16px calc(12px + env(safe-area-inset-bottom))" : "14px 28px 20px", display: "flex", gap: 8, justifyContent: "flex-end", alignItems: "center", background: C.gray2 }}>
+              {pwError && <span style={{ ...mono, fontSize: 11, color: "#a05555", marginRight: "auto" }}>{pwError}</span>}
+              <button onClick={() => setShowPasswords(false)} style={{ ...mono, fontSize: isMobile ? 13 : 11, padding: isMobile ? "12px 18px" : "8px 14px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>Cancel</button>
+              <button onClick={savePasswords} disabled={savingPw} style={{ ...mono, fontSize: isMobile ? 13 : 11, padding: isMobile ? "12px 22px" : "8px 16px", background: C.orange, border: "none", borderRadius: 5, color: "#fff", cursor: "pointer" }}>{savingPw ? "Saving..." : "Save"}</button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
