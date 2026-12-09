@@ -6680,8 +6680,10 @@ function SimulatorPage() {
 // Month view across all athletes, built only from plan data already stored:
 //   • Plan ends: day after the last PUBLISHED week runs out. Red ≤7 days,
 //     amber ≤14 days from today.
-//   • Block starts: a published week whose label ends in "1" (e.g. "Max
-//     Strength 1", "Base Week 1"), skipping deloads and the plan's first week.
+//   • Block starts: the plan's first week, and any published week whose label
+//     ends in "1" (e.g. "Max Strength 1", "Base Week 1"), skipping deloads.
+//     (v46: the first week used to be skipped, so a brand-new one-week plan
+//     showed no start at all.)
 //   • Deloads: weeks whose label contains "deload", shaded.
 // Week dates come from the pinned week (currentWeekOverride) when it has a
 // date, else from blockStart. Athletes with neither can't be dated and are
@@ -6701,7 +6703,6 @@ const CALENDAR_START_DEFAULTS = {};
 // "<coachKey>:calendar-markers", so no new table. Used until the first save:
 const DEFAULT_CALENDAR_MARKERS = [
   { id: "gabe-sampliner-start", date: "2026-12-08", text: "Gabe Sampliner: base plan starts (plan due)" },
-  { id: "kristen-fiore-start", date: "2026-12-08", text: "Kristen Fiore: base plan starts (plan due)" },
 ];
 const calendarMarkersKey = k => `${k}:calendar-markers`;
 function calendarAthletesFor(athletes, isAdmin) {
@@ -6798,7 +6799,7 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
         const label = String(plan.weeks[i]?.label || "").trim();
         if (/deload/i.test(label)) {
           for (let d = 0; d < 7; d++) push(deloadByDay, key(add(starts[i], d)), a);
-        } else if (i > 0 && /(^|\D)1$/.test(label)) {
+        } else if (i === 0 || /(^|\D)1$/.test(label)) {
           push(byDay, key(starts[i]), { kind: "start", a, label });
         }
       });
