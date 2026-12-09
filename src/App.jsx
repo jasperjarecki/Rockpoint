@@ -2,6 +2,9 @@ import React from "react";
 import { useState, useEffect, useCallback } from "react";
 import { createClient } from "@supabase/supabase-js";
 import ReactDOM from "react-dom";
+import { DndContext, DragOverlay, MouseSensor, TouchSensor, KeyboardSensor, useSensor, useSensors, useDroppable, closestCorners, MeasuringStrategy } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 
 // Local date helper — avoids UTC timezone causing wrong date late at night
 function localDateStr() {
@@ -1796,6 +1799,288 @@ function DayEditor({ days: rawDays, onDaysChange: rawOnDaysChange, clipboard, on
   );
 }
 
+// ── ARRANGE DAYS (drag-and-drop board) ───────────────────────────────────────
+// Full-screen board for one week: every day is a column (a stacked section on
+// phones) and exercises drag between days with everything they carry (sets,
+// notes, video, options...). Nothing is written until the coach taps Save;
+// Cancel throws the draft away. Desktop: grab the ⠿ handle. Phone: press and
+// hold a card, or use its "Move to…" menu. Keyboard: focus ⠿, Space, arrows.
+const ARRANGE_DESC_KEY = "rp_arrange_desc";
+const arrangeDayId = (k) => `arrday:${k}`;
+
+// Build the board's draft from a week's days. _dk = a drag id unique on the
+// board (exercise ids are not guaranteed unique across days in old data).
+function arrangeDraftFrom(days) {
+  return (days || []).map((d, i) => ({
+    key: uid() + i,
+    origIdx: i,
+    label: d.label || `Day ${i + 1}`,
+    rest: (() => { const { label, exercises, ...r } = d || {}; return r; })(),
+    exercises: (d?.exercises || []).map(ex => ({ ...ex, _dk: uid() + Math.random().toString(36).slice(2, 5), _origDay: i })),
+  }));
+}
+
+// Turn the draft back into plan days. Shared-day indices ("athlete can choose
+// a different day") follow their day to its new position; indices of removed
+// days are dropped, and an exercise never lists its own day.
+function arrangeDraftToDays(draft) {
+  const newIdxOf = {};
+  draft.forEach((col, ni) => { if (col.origIdx != null) newIdxOf[col.origIdx] = ni; });
+  const days = draft.map(col => ({
+    ...col.rest,
+    label: col.label,
+    exercises: col.exercises.map(({ _dk, _origDay, ...ex }) => ex),
+  }));
+  const remapped = remapDaysShared(days, x => (newIdxOf[x] != null ? newIdxOf[x] : null));
+  return sanitizeDaysShared(remapped).map(d => ({
+    ...d,
+    exercises: (d.exercises || []).map(e => { if (!e._wasShared) return e; const { _wasShared, ...r } = e; return r; }),
+  }));
+}
+
+// Exercises the athlete already checked off or left a note on this week that would now sit on a
+// different day (their check lives under the old day, so it won't show).
+function arrangeLoggedMoves(draft, weekIdx, progress) {
+  if (!progress || weekIdx == null) return [];
+  const out = [];
+  draft.forEach((col, ni) => col.exercises.forEach(ex => {
+    if (ex._origDay == null || ex._origDay === ni) return;
+    if (Array.isArray(ex.sharedDays) && ex.sharedDays.length) return; // multi-day exercises log under a shared key, not the day
+    const v = progress[`w${weekIdx}_d${ex._origDay}`]?.[ex.id];
+    const done = !!(v && typeof v === "object" && (v.checked || (typeof v.note === "string" && v.note.trim())));
+    if (done) out.push(ex.text || "Exercise");
+  }));
+  return out;
+}
+
+function ArrangeCardBody({ ex, showDesc, sharedLabels, handle, moveMenu, lifted = false }) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 8, background: C.gray, border: `1px solid ${lifted ? C.orange : C.border}`, borderRadius: 8, padding: "10px 10px 10px 6px", boxShadow: lifted ? "0 8px 22px rgba(0,0,0,0.35)" : "none" }}>
+      {handle}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 13, fontWeight: 500, color: C.white, lineHeight: 1.3, wordBreak: "break-word" }}>{ex.text || "Untitled exercise"}</div>
+        {ex.sets && <div style={{ ...mono, fontSize: 11, color: C.orange, marginTop: 2 }}>{ex.sets}</div>}
+        {sharedLabels && sharedLabels.length > 0 && (
+          <div style={{ ...mono, fontSize: 9, color: C.purple, marginTop: 3 }}>athlete can also do it on {sharedLabels.join(", ")}</div>
+        )}
+        {showDesc && ex.notes && (
+          <div style={{ fontSize: 12, color: C.muted, marginTop: 6, lineHeight: 1.45 }}>{renderMarkdown(ex.notes, C.muted)}</div>
+        )}
+        {showDesc && !ex.notes && Array.isArray(ex.options) && ex.options.length > 0 && (
+          <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 4 }}>Options: {ex.options.map(o => o.label).filter(Boolean).join(" / ")}</div>
+        )}
+      </div>
+      {moveMenu}
+    </div>
+  );
+}
+
+function ArrangeCard({ ex, mobile, showDesc, sharedLabels, dayOptions, onMoveTo }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: ex._dk });
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+    opacity: isDragging ? 0.35 : 1,
+    // phones: the whole card is the press-and-hold target; scrolling still works on a quick swipe
+    ...(mobile ? { touchAction: "manipulation", WebkitUserSelect: "none", userSelect: "none", WebkitTouchCallout: "none" } : {}),
+  };
+  const handle = (
+    <button ref={setActivatorNodeRef} {...(mobile ? {} : listeners)} {...attributes} aria-label={`Drag ${ex.text || "exercise"}`} title="Drag to move"
+      style={{ background: "none", border: "none", color: C.muted, cursor: mobile ? "default" : "grab", padding: "2px 4px", fontSize: 16, lineHeight: 1, touchAction: "none", flexShrink: 0 }}>⠿</button>
+  );
+  const moveMenu = (
+    <select value="" onChange={e => { if (e.target.value !== "") onMoveTo(Number(e.target.value)); }} onPointerDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}
+      aria-label="Move to another day" title="Move to…"
+      style={{ ...mono, fontSize: 10, color: C.muted, background: "transparent", border: `1px solid ${C.border}`, borderRadius: 4, padding: "3px 4px", maxWidth: mobile ? 92 : 80, flexShrink: 0, cursor: "pointer" }}>
+      <option value="">Move to…</option>
+      {dayOptions.map(o => <option key={o.idx} value={o.idx} disabled={o.current}>{o.label}{o.current ? " (here)" : ""}</option>)}
+    </select>
+  );
+  return (
+    <div ref={setNodeRef} style={style} {...(mobile ? listeners : {})}>
+      <ArrangeCardBody ex={ex} showDesc={showDesc} sharedLabels={sharedLabels} handle={handle} moveMenu={moveMenu} />
+    </div>
+  );
+}
+
+function ArrangeColumn({ col, colIdx, colCount, mobile, showDesc, isOver, draftLabels, origLabels, onRename, onMoveCol, onRemoveCol, onMoveEx }) {
+  const { setNodeRef } = useDroppable({ id: arrangeDayId(col.key) });
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(col.label);
+  const commit = () => { const v = val.trim(); if (v) onRename(v); else setVal(col.label); setEditing(false); };
+  const btn = { ...mono, fontSize: 11, padding: "3px 7px", background: "none", border: `1px solid ${C.border}`, borderRadius: 4, color: C.muted, cursor: "pointer" };
+  const dayOptions = draftLabels.map((label, idx) => ({ idx, label, current: idx === colIdx }));
+  return (
+    <div style={{ flex: mobile ? "none" : "0 0 280px", width: mobile ? "100%" : 280, display: "flex", flexDirection: "column", background: isOver ? "rgba(61,158,122,0.08)" : C.gray2, border: `1px solid ${isOver ? C.orange : C.border}`, borderRadius: 10, padding: 10, transition: "background 0.12s, border-color 0.12s" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
+        {editing ? (
+          <input autoFocus value={val} onChange={e => setVal(e.target.value)} onBlur={commit}
+            onKeyDown={e => { if (e.key === "Enter") commit(); if (e.key === "Escape") { setVal(col.label); setEditing(false); } }}
+            style={{ ...bebas, flex: 1, minWidth: 0, fontSize: 15, padding: "4px 6px", borderRadius: 5, border: `1px solid ${C.orange}`, background: C.gray, color: C.white, outline: "none" }} />
+        ) : (
+          <button onClick={() => { setVal(col.label); setEditing(true); }} title="Rename day"
+            style={{ ...bebas, flex: 1, minWidth: 0, textAlign: "left", fontSize: 15, color: C.white, background: "none", border: "none", padding: "4px 0", cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {col.label} <span style={{ ...mono, fontSize: 10, color: C.muted }}>✎</span>
+          </button>
+        )}
+        <span style={{ ...mono, fontSize: 10, color: C.muted, flexShrink: 0 }}>{col.exercises.length}</span>
+        <button onClick={() => onMoveCol(-1)} disabled={colIdx === 0} title="Move day earlier" style={{ ...btn, opacity: colIdx === 0 ? 0.35 : 1 }}>{mobile ? "↑" : "←"}</button>
+        <button onClick={() => onMoveCol(1)} disabled={colIdx === colCount - 1} title="Move day later" style={{ ...btn, opacity: colIdx === colCount - 1 ? 0.35 : 1 }}>{mobile ? "↓" : "→"}</button>
+        {col.exercises.length === 0 && colCount > 1 && <button onClick={onRemoveCol} title="Remove empty day" style={{ ...btn, color: "#a05555" }}>✕</button>}
+      </div>
+      <SortableContext id={arrangeDayId(col.key)} items={col.exercises.map(e => e._dk)} strategy={verticalListSortingStrategy}>
+        <div ref={setNodeRef} style={{ display: "flex", flexDirection: "column", gap: 6, minHeight: 56, flex: 1 }}>
+          {col.exercises.map(ex => {
+            // sharedDays hold the ORIGINAL day positions; show today's names for them
+            const sharedLabels = (ex.sharedDays || []).filter(si => si !== col.origIdx).map(si => origLabels[si]).filter(Boolean);
+            return <ArrangeCard key={ex._dk} ex={ex} mobile={mobile} showDesc={showDesc} sharedLabels={sharedLabels} dayOptions={dayOptions} onMoveTo={(to) => onMoveEx(ex._dk, to)} />;
+          })}
+          {col.exercises.length === 0 && (
+            <div style={{ ...mono, fontSize: 11, color: C.muted, textAlign: "center", padding: "18px 0", border: `1px dashed ${C.border}`, borderRadius: 8 }}>Drop exercises here</div>
+          )}
+        </div>
+      </SortableContext>
+    </div>
+  );
+}
+
+function WeekArranger({ days, weekIdx, weekLabel, isLive, athleteName, progress, mobile, onSave, onClose }) {
+  const [draft, setDraft] = useState(() => arrangeDraftFrom(days));
+  const [dirty, setDirty] = useState(false);
+  const [showDesc, setShowDesc] = useState(() => { try { return localStorage.getItem(ARRANGE_DESC_KEY) === "1"; } catch { return false; } });
+  const [activeId, setActiveId] = useState(null);
+  const [overCol, setOverCol] = useState(null);
+  const snapshot = React.useRef(null);
+
+  const toggleDesc = () => setShowDesc(v => { const nv = !v; try { localStorage.setItem(ARRANGE_DESC_KEY, nv ? "1" : "0"); } catch {} return nv; });
+  const change = (fn) => { setDraft(prev => fn(prev)); setDirty(true); };
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const colIndexOf = (id, d = draft) => {
+    if (id == null) return -1;
+    const s = String(id);
+    if (s.startsWith("arrday:")) return d.findIndex(c => arrangeDayId(c.key) === s);
+    return d.findIndex(c => c.exercises.some(e => e._dk === s));
+  };
+
+  const onDragStart = ({ active }) => { snapshot.current = draft; setActiveId(active.id); };
+  const onDragOver = ({ active, over }) => {
+    if (!over) { setOverCol(null); return; }
+    const oc = colIndexOf(over.id);
+    setOverCol(oc >= 0 ? draft[oc].key : null);
+    setDraft(prev => {
+      const from = colIndexOf(active.id, prev);
+      const to = colIndexOf(over.id, prev);
+      if (from < 0 || to < 0) return prev;
+      if (from === to) return prev;
+      const src = prev[from].exercises;
+      const dst = prev[to].exercises;
+      const item = src.find(e => e._dk === active.id);
+      if (!item) return prev;
+      const overIdx = dst.findIndex(e => e._dk === over.id);
+      let insertAt = dst.length;
+      if (overIdx >= 0) {
+        const r = active.rect.current.translated;
+        const below = r && over.rect ? r.top > over.rect.top + over.rect.height / 2 : false;
+        insertAt = overIdx + (below ? 1 : 0);
+      }
+      return prev.map((c, i) => {
+        if (i === from) return { ...c, exercises: src.filter(e => e._dk !== active.id) };
+        if (i === to) return { ...c, exercises: [...dst.slice(0, insertAt), item, ...dst.slice(insertAt)] };
+        return c;
+      });
+    });
+    setDirty(true);
+  };
+  const onDragEnd = ({ active, over }) => {
+    setActiveId(null); setOverCol(null);
+    if (!over) return;
+    setDraft(prev => {
+      const ci = colIndexOf(active.id, prev);
+      const oi = colIndexOf(over.id, prev);
+      if (ci < 0 || ci !== oi) return prev;
+      const exs = prev[ci].exercises;
+      const a = exs.findIndex(e => e._dk === active.id);
+      const b = exs.findIndex(e => e._dk === over.id);
+      if (a < 0 || b < 0 || a === b) return prev;
+      return prev.map((c, i) => i === ci ? { ...c, exercises: arrayMove(exs, a, b) } : c);
+    });
+    setDirty(true);
+  };
+  const onDragCancel = () => { if (snapshot.current) setDraft(snapshot.current); setActiveId(null); setOverCol(null); };
+
+  const moveExTo = (dk, to) => change(prev => {
+    const from = colIndexOf(dk, prev);
+    if (from < 0 || from === to || !prev[to]) return prev;
+    const item = prev[from].exercises.find(e => e._dk === dk);
+    return prev.map((c, i) => i === from ? { ...c, exercises: c.exercises.filter(e => e._dk !== dk) } : i === to ? { ...c, exercises: [...c.exercises, item] } : c);
+  });
+  const moveCol = (i, dir) => change(prev => {
+    const j = i + dir; if (j < 0 || j >= prev.length) return prev;
+    const n = [...prev]; [n[i], n[j]] = [n[j], n[i]]; return n;
+  });
+  const renameCol = (i, label) => change(prev => prev.map((c, j) => j === i ? { ...c, label } : c));
+  const removeCol = (i) => change(prev => prev.length <= 1 || prev[i].exercises.length ? prev : prev.filter((_, j) => j !== i));
+  const addCol = () => change(prev => [...prev, { key: uid() + "n", origIdx: null, label: `Day ${prev.length + 1}`, rest: {}, exercises: [] }]);
+
+  const cancel = () => { if (dirty && !window.confirm("Discard these changes? Nothing has been saved.")) return; onClose(); };
+  const save = () => { onSave(arrangeDraftToDays(draft)); onClose(); };
+
+  const activeEx = activeId ? draft.flatMap(c => c.exercises).find(e => e._dk === activeId) : null;
+  const labels = draft.map(c => c.label);
+  const origLabels = {}; draft.forEach(c => { if (c.origIdx != null) origLabels[c.origIdx] = c.label; });
+  const loggedMoves = arrangeLoggedMoves(draft, weekIdx, progress);
+  const first = (athleteName || "").split(" ")[0] || "the athlete";
+
+  return ReactDOM.createPortal(
+    <div style={{ position: "fixed", inset: 0, zIndex: 9995, background: C.black, color: C.white, display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: mobile ? "10px 12px" : "12px 20px", borderBottom: `1px solid ${C.border}`, flexWrap: "wrap" }}>
+        <div style={{ flex: 1, minWidth: 140 }}>
+          <div style={{ ...bebas, fontSize: mobile ? 18 : 22 }}>Arrange days · {weekLabel}</div>
+          <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 2 }}>
+            {mobile ? "Press and hold a card to drag it, or use Move to…" : "Drag ⠿ to move an exercise within a day or to another day"}
+          </div>
+        </div>
+        <button onClick={toggleDesc} aria-pressed={showDesc}
+          style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 6, border: `1px solid ${showDesc ? C.orange : C.border}`, background: showDesc ? "rgba(61,158,122,0.08)" : "none", color: showDesc ? C.orange : C.muted, cursor: "pointer" }}>
+          {showDesc ? "● Descriptions on" : "○ Descriptions off"}
+        </button>
+        <button onClick={cancel} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }}>Cancel</button>
+        <button onClick={save} disabled={!dirty}
+          style={{ ...mono, fontSize: 11, padding: "8px 16px", borderRadius: 6, border: "none", background: dirty ? C.orange : C.gray3, color: "#fff", cursor: dirty ? "pointer" : "default", fontWeight: 600 }}>Save</button>
+      </div>
+      {(isLive || loggedMoves.length > 0) && (
+        <div style={{ padding: mobile ? "8px 12px" : "8px 20px", borderBottom: `1px solid ${C.border}`, ...mono, fontSize: 10, color: C.muted, display: "flex", flexDirection: "column", gap: 3 }}>
+          {isLive && <div><span style={{ color: "#2aaa5e" }}>● live to athlete</span> · Saving updates what {first} sees right away.</div>}
+          {loggedMoves.length > 0 && <div style={{ color: "#c08a3a" }}>{first} already logged {loggedMoves.length === 1 ? `"${loggedMoves[0]}"` : `${loggedMoves.length} of the moved exercises`} this week. On the new day {loggedMoves.length === 1 ? "its check and note" : "their checks and notes"} won't show.</div>}
+        </div>
+      )}
+      <div style={{ flex: 1, overflow: "auto", WebkitOverflowScrolling: "touch", padding: mobile ? 12 : 20 }}>
+        <DndContext sensors={sensors} collisionDetection={closestCorners} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+          onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={onDragCancel}>
+          <div style={{ display: "flex", flexDirection: mobile ? "column" : "row", alignItems: mobile ? "stretch" : "flex-start", gap: mobile ? 10 : 14, minWidth: mobile ? 0 : "min-content" }}>
+            {draft.map((col, i) => (
+              <ArrangeColumn key={col.key} col={col} colIdx={i} colCount={draft.length} mobile={mobile} showDesc={showDesc}
+                isOver={!!activeId && overCol === col.key} draftLabels={labels} origLabels={origLabels}
+                onRename={l => renameCol(i, l)} onMoveCol={dir => moveCol(i, dir)} onRemoveCol={() => removeCol(i)} onMoveEx={moveExTo} />
+            ))}
+            <button onClick={addCol} style={{ flex: mobile ? "none" : "0 0 120px", padding: "14px", borderRadius: 10, border: `1px dashed ${C.border}`, background: "none", color: C.muted, cursor: "pointer", ...mono, fontSize: 12 }}>+ Day</button>
+          </div>
+          <DragOverlay>
+            {activeEx ? <div style={{ width: mobile ? "calc(100vw - 48px)" : 260 }}><ArrangeCardBody ex={activeEx} showDesc={showDesc} lifted handle={<span style={{ color: C.muted, padding: "2px 4px", fontSize: 16 }}>⠿</span>} /></div> : null}
+          </DragOverlay>
+        </DndContext>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 // ── COACH PLAN EDITOR ─────────────────────────────────────────────────────────
 // Detect mobile viewports. The breakpoint of 640px keeps tablets on the
 // desktop editor; only narrow phone-class viewports trigger the mobile UI.
@@ -1829,6 +2114,7 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
   // Day-view state
   const [reorderMode, setReorderMode] = useState(false);
   const [showAddSheet, setShowAddSheet] = useState(false);
+  const [arranging, setArranging] = useState(false); // drag-and-drop "Arrange days" board
   const [draftEx, setDraftEx] = useState({ text: "", sets: "", category: "Strength", notes: "" });
   const [expandedMore, setExpandedMore] = useState(new Set()); // exercise ids whose "More" panel is open
   const [uploadingExImageId, setUploadingExImageId] = useState(null);
@@ -2113,6 +2399,8 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
           right={<button onClick={() => deleteWeek(weekIdx)} title="Delete week" style={{ ...mono, fontSize: 14, padding: "8px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: "#a05555", cursor: "pointer" }}>✕</button>} />
         <div style={{ flex: 1, overflowY: "auto", padding: "12px" }}>
           {published.includes(weekIdx) && <div style={{ ...mono, fontSize: 10, color: "#2aaa5e", marginBottom: 12 }}>● live to athlete</div>}
+          <button onClick={() => setArranging(true)}
+            style={{ width: "100%", marginBottom: 10, ...mono, fontSize: 12, padding: "12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>⇄ Arrange days (drag exercises between days)</button>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {wk.days.map((day, di) => {
               const preview = day.exercises.slice(0, 2).map(e => e.text).join(", ");
@@ -2133,6 +2421,11 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
           </div>
           <button onClick={() => addDay(weekIdx)} style={{ width: "100%", marginTop: 12, ...mono, fontSize: 12, padding: "14px", background: "none", border: `1px dashed ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>+ Add Day</button>
         </div>
+        {arranging && (
+          <WeekArranger days={wk.days} weekIdx={weekIdx} weekLabel={wk.label} isLive={published.includes(weekIdx)}
+            athleteName={athlete?.name} progress={athleteProgress} mobile
+            onSave={(days) => updateWeek(weekIdx, days)} onClose={() => setArranging(false)} />
+        )}
         <UndoToast />
       </div>
     );
@@ -2354,6 +2647,7 @@ function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [
   const [showWeekTemplates, setShowWeekTemplates] = useState(false);
   const [showDayTemplates, setShowDayTemplates] = useState(false);
   const [showBlockTemplates, setShowBlockTemplates] = useState(false);
+  const [arranging, setArranging] = useState(false); // drag-and-drop "Arrange days" board
 
   const weeks = plan?.weeks || [];
   const published = plan?.published || [];
@@ -2727,6 +3021,19 @@ function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [
             </button>
           </div>
         </div>
+      )}
+
+      {/* Drag-and-drop board for the whole week */}
+      {week && (
+        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+          <button onClick={() => setArranging(true)} title="Drag exercises between days"
+            style={{ ...mono, fontSize: 11, padding: "7px 12px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }}>⇄ Arrange days</button>
+        </div>
+      )}
+      {arranging && week && (
+        <WeekArranger days={week.days} weekIdx={activeWeek} weekLabel={week.label} isLive={published.includes(activeWeek)}
+          athleteName={athlete?.name} progress={athleteProgress} mobile={false}
+          onSave={(days) => updateWeek(activeWeek, days)} onClose={() => setArranging(false)} />
       )}
 
       {/* Day editor for active week */}
