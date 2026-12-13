@@ -6746,11 +6746,258 @@ function EndDateEdit({ value, custom, onSave }) {
   );
 }
 
-function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coachKey = "admin" }) {
+// ── Season phases (v48) ──────────────────────────────────────────────────────
+// A broad multi-month outline per athlete: phases (base, strength, power…) with
+// start and end dates. Kept apart from the plans so no plan is ever changed:
+// one JSON row in coach_notes under "<coachKey>:season-phases", shaped
+//   { [athleteId]: { on: bool, phases: [{ id, type, start, end, note }] } }
+// "on" = show this athlete's phases on the month calendar.
+const SEASON_PHASE_TYPES = [
+  { id: "base",      label: "Base",              color: "#4f9d69" },
+  { id: "strength",  label: "Strength",          color: "#3f6fb5" },
+  { id: "maxstr",    label: "Max strength",      color: "#27467f" },
+  { id: "power",     label: "Power",             color: "#c0662b" },
+  { id: "pe",        label: "Power endurance",   color: "#b8456a" },
+  { id: "perf",      label: "Performance / peak", color: "#8a5bb5" },
+  { id: "deload",    label: "Deload",            color: "#8fa3b3" },
+  { id: "comp",      label: "Comp / trip",       color: "#c9a227" },
+  { id: "rest",      label: "Rest / off",        color: "#9a9a96" },
+  { id: "other",     label: "Other",             color: "#5b6b7d" },
+];
+const seasonType = id => SEASON_PHASE_TYPES.find(t => t.id === id) || SEASON_PHASE_TYPES[SEASON_PHASE_TYPES.length - 1];
+// Bar text: the note for "Other" (it names the phase), else the type's name.
+const seasonPhaseLabel = p => (p.type === "other" && (p.note || "").trim()) ? p.note.trim() : seasonType(p.type).label;
+const seasonKey = k => `${k}:season-phases`;
+const isDateStr = s => /^\d{4}-\d{2}-\d{2}$/.test(s || "");
+function seasonPhasesSorted(entry) {
+  return (entry?.phases || []).filter(p => isDateStr(p.start) && isDateStr(p.end) && p.end >= p.start)
+    .slice().sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : (a.end < b.end ? -1 : 1));
+}
+async function dbGetSeasons(coachKey) {
+  const { data, error } = await sb.from('coach_notes').select('body').eq('coach_id', seasonKey(coachKey)).maybeSingle();
+  if (error) throw error;
+  if (!data?.body) return {};
+  try { const v = JSON.parse(data.body); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (e) { return {}; }
+}
+// Read-then-write so an edit on one device doesn't wipe another athlete's
+// season saved from another device in the meantime.
+async function dbSaveSeason(coachKey, athleteId, entry) {
+  const all = await dbGetSeasons(coachKey);
+  if (entry) all[athleteId] = entry; else delete all[athleteId];
+  const { error } = await sb.from('coach_notes').upsert({ coach_id: seasonKey(coachKey), body: JSON.stringify(all) });
+  if (error) throw error;
+  return all;
+}
+const dateKey = d => d.toLocaleDateString("en-CA");
+const addDaysStr = (s, n) => { const d = parseLocalDate(s); d.setDate(d.getDate() + n); return dateKey(d); };
+// Lanes so overlapping phases (e.g. a comp inside a peak phase) stack instead of hiding each other.
+function seasonLanes(phases) {
+  const lanes = [];
+  phases.forEach(p => {
+    let li = lanes.findIndex(l => l[l.length - 1].end < p.start);
+    if (li < 0) { lanes.push([]); li = lanes.length - 1; }
+    lanes[li].push(p);
+  });
+  return lanes;
+}
+// First and last programmed day of the published plan, for the faint line under the season bars.
+function planSpan(plan) {
+  const pub = (plan?.published || []).slice().sort((x, y) => x - y);
+  if (!plan?.weeks?.length || !pub.length) return null;
+  const starts = planWeekStarts(plan);
+  if (!starts) return null;
+  const s = starts[pub[0]], last = starts[pub[pub.length - 1]];
+  const e = isDateStr(plan.calendarEnd) ? parseLocalDate(plan.calendarEnd) : new Date(last.getFullYear(), last.getMonth(), last.getDate() + 6);
+  return { start: dateKey(s), end: dateKey(e) };
+}
+
+// Sheet for one athlete's season. Works on a draft; nothing is saved until Save.
+function SeasonEditor({ athlete, entry, onSave, onClose }) {
+  const isMobile = useIsMobile();
+  const [on, setOn] = useState(entry ? entry.on !== false : true);
+  const [phases, setPhases] = useState(() => (entry?.phases || []).map(p => ({ ...p })));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState("");
+  const startDirty = React.useRef(JSON.stringify({ on: entry ? entry.on !== false : true, phases: entry?.phases || [] }));
+  const dirty = JSON.stringify({ on, phases }) !== startDirty.current;
+  const sorted = phases.slice().sort((a, b) => (a.start || "") < (b.start || "") ? -1 : 1);
+  const bad = phases.filter(p => !isDateStr(p.start) || !isDateStr(p.end) || p.end < p.start);
+  const nextMonday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); return dateKey(d); };
+  const addPhase = () => {
+    const last = sorted.filter(p => isDateStr(p.end)).slice(-1)[0];
+    const start = last ? addDaysStr(last.end, 1) : nextMonday();
+    setPhases(ps => [...ps, { id: uid(), type: last ? "strength" : "base", start, end: addDaysStr(start, 27), note: "" }]);
+  };
+  const set = (id, patch) => setPhases(ps => ps.map(p => {
+    if (p.id !== id) return p;
+    const n = { ...p, ...patch };
+    // Moving the start keeps the phase's length, so dates don't end up backwards.
+    if (patch.start && isDateStr(p.start) && isDateStr(p.end) && isDateStr(patch.start)) {
+      n.end = addDaysStr(patch.start, daysBetween(parseLocalDate(p.start), parseLocalDate(p.end)));
+    }
+    return n;
+  }));
+  const remove = id => setPhases(ps => ps.filter(p => p.id !== id));
+  const close = () => { if (dirty && !window.confirm("Discard your changes to this season?")) return; onClose(); };
+  const save = async () => {
+    if (bad.length) { setErr("Each phase needs a start and an end on or after it."); return; }
+    setSaving(true); setErr("");
+    try {
+      await onSave(phases.length ? { on, phases: sorted.map(({ id, type, start, end, note }) => ({ id, type, start, end, note: note || "" })) } : null);
+      onClose();
+    } catch (e) { setErr("Couldn't save. Check your connection and try again."); }
+    setSaving(false);
+  };
+  const weeks = p => (isDateStr(p.start) && isDateStr(p.end) && p.end >= p.start) ? Math.round((daysBetween(parseLocalDate(p.start), parseLocalDate(p.end)) + 1) / 7 * 10) / 10 : null;
+  const valid = sorted.filter(p => !bad.includes(p));
+  const span = valid.length ? { s: parseLocalDate(valid[0].start), e: parseLocalDate(valid.reduce((m, p) => p.end > m ? p.end : m, valid[0].end)) } : null;
+  const total = span ? daysBetween(span.s, span.e) + 1 : 0;
+  const inp = { ...mono, fontSize: isMobile ? 16 : 13, padding: "6px 8px", borderRadius: 5, border: `1px solid ${C.border}`, background: C.gray, color: C.white, minWidth: 0 };
+  const btn = { ...mono, fontSize: 12, padding: "8px 12px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" };
+  return ReactDOM.createPortal(
+    <div onClick={close} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 9999, display: "flex", alignItems: isMobile ? "stretch" : "center", justifyContent: "center" }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: C.black, color: C.white, width: isMobile ? "100%" : 640, maxHeight: isMobile ? "100%" : "88vh", borderRadius: isMobile ? 0 : 10, border: isMobile ? "none" : `1px solid ${C.border}`, display: "flex", flexDirection: "column" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "14px 16px", borderBottom: `1px solid ${C.border}` }}>
+          <div style={{ ...bebas, fontSize: isMobile ? 18 : 22 }}>Season · {athlete.name}</div>
+          <button onClick={close} style={{ background: "none", border: "none", color: C.muted, fontSize: 22, cursor: "pointer", lineHeight: 1 }}>✕</button>
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: 16 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, ...mono, fontSize: 12, marginBottom: 14, cursor: "pointer" }}>
+            <input type="checkbox" checked={on} onChange={e => setOn(e.target.checked)} style={{ width: 18, height: 18 }} />
+            Show this season on the month calendar
+          </label>
+          {span && (
+            <div style={{ display: "flex", height: 18, borderRadius: 4, overflow: "hidden", marginBottom: 6, background: C.gray2, position: "relative" }}>
+              {valid.map(p => {
+                const left = daysBetween(span.s, parseLocalDate(p.start)) / total * 100;
+                const w = (daysBetween(parseLocalDate(p.start), parseLocalDate(p.end)) + 1) / total * 100;
+                return <div key={p.id} title={seasonPhaseLabel(p)} style={{ position: "absolute", left: `${left}%`, width: `${w}%`, top: 0, bottom: 0, background: seasonType(p.type).color, borderRight: `1px solid ${C.black}` }} />;
+              })}
+            </div>
+          )}
+          {span && <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 14 }}>{span.s.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })} to {span.e.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })} · {Math.round(total / 7)} weeks</div>}
+          {sorted.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, marginBottom: 12 }}>No phases yet. Add the first one below.</div>}
+          {sorted.map(p => (
+            <div key={p.id} style={{ border: `1px solid ${C.border}`, borderLeft: `5px solid ${seasonType(p.type).color}`, borderRadius: 6, padding: 10, marginBottom: 8, background: C.gray2 }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <select value={p.type} onChange={e => set(p.id, { type: e.target.value })} style={{ ...inp, flex: isMobile ? "1 1 100%" : "0 0 170px" }}>
+                  {SEASON_PHASE_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </select>
+                <input type="date" value={p.start || ""} onChange={e => set(p.id, { start: e.target.value })} style={{ ...inp, flex: 1 }} />
+                <span style={{ ...mono, fontSize: 11, color: C.muted }}>to</span>
+                <input type="date" value={p.end || ""} min={p.start || undefined} onChange={e => set(p.id, { end: e.target.value })} style={{ ...inp, flex: 1 }} />
+                <button onClick={() => remove(p.id)} title="Remove phase" style={{ ...btn, padding: "6px 9px", color: C.muted }}>✕</button>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 6 }}>
+                <input value={p.note || ""} onChange={e => set(p.id, { note: e.target.value })} placeholder={p.type === "other" ? "Name this phase" : "Note (optional), e.g. Youth Nationals"} style={{ ...inp, flex: 1, fontWeight: 400 }} />
+                <span style={{ ...mono, fontSize: 10, color: bad.includes(p) ? "#c0392b" : C.muted, flexShrink: 0 }}>{bad.includes(p) ? "check dates" : `${weeks(p)} wk`}</span>
+              </div>
+            </div>
+          ))}
+          <button onClick={addPhase} style={{ ...btn, width: "100%", marginTop: 4, color: C.orange, borderStyle: "dashed" }}>+ Add phase</button>
+          <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 12, lineHeight: 1.5 }}>Only you see this. It never changes {athlete.name.split(" ")[0]}'s plan.</div>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", padding: "12px 16px", borderTop: `1px solid ${C.border}` }}>
+          {err && <span style={{ ...mono, fontSize: 11, color: "#c0392b", flex: 1 }}>{err}</span>}
+          {!err && <span style={{ flex: 1 }} />}
+          <button onClick={close} style={btn}>Cancel</button>
+          <button onClick={save} disabled={saving || !dirty} style={{ ...btn, background: dirty ? C.orange : C.gray3, border: "none", color: "#fff", fontWeight: 700 }}>{saving ? "Saving…" : "Save"}</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// Calendar's "Season" tab: athletes down the side, months across, phases as bars.
+function SeasonTimeline({ athletes, plans, seasons, onEdit, cursor }) {
+  const isMobile = useIsMobile();
+  const [months, setMonths] = useState(() => { try { return Number(localStorage.getItem("rp_season_months")) || (window.innerWidth < 640 ? 3 : 6); } catch (e) { return 6; } });
+  const pickMonths = n => { setMonths(n); try { localStorage.setItem("rp_season_months", String(n)); } catch (e) {} };
+  const start = cursor;
+  const end = new Date(start.getFullYear(), start.getMonth() + months, 0);
+  const total = daysBetween(start, end) + 1;
+  const sKey = dateKey(start), eKey = dateKey(end);
+  const pct = s => daysBetween(start, parseLocalDate(s)) / total * 100;
+  const clip = (s, e) => {
+    if (e < sKey || s > eKey) return null;
+    const cs = s < sKey ? sKey : s, ce = e > eKey ? eKey : e;
+    return { left: pct(cs), width: (daysBetween(parseLocalDate(cs), parseLocalDate(ce)) + 1) / total * 100 };
+  };
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const todayLeft = dateKey(today) >= sKey && dateKey(today) <= eKey ? pct(dateKey(today)) : null;
+  const monthTicks = Array.from({ length: months }, (_, i) => new Date(start.getFullYear(), start.getMonth() + i, 1));
+  const nameW = isMobile ? 74 : 150;
+  const laneH = isMobile ? 16 : 20;
+  const pill = on => ({ ...mono, fontSize: 11, padding: "4px 9px", borderRadius: 12, border: `1px solid ${on ? C.orange : C.border}`, background: on ? "rgba(61,158,122,0.12)" : "none", color: on ? C.orange : C.muted, cursor: "pointer" });
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        {[3, 6, 12].map(n => <button key={n} onClick={() => pickMonths(n)} style={pill(months === n)}>{n} months</button>)}
+      </div>
+      <div style={{ border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
+        <div style={{ display: "flex", borderBottom: `1px solid ${C.border}`, background: C.gray2 }}>
+          <div style={{ width: nameW, flexShrink: 0 }} />
+          <div style={{ flex: 1, position: "relative", height: 26 }}>
+            {monthTicks.map((m, i) => (
+              <div key={i} style={{ position: "absolute", left: `${pct(dateKey(m))}%`, top: 0, bottom: 0, borderLeft: i ? `1px solid ${C.border}` : "none", paddingLeft: 4, ...mono, fontSize: isMobile ? 9 : 10, color: C.muted, lineHeight: "26px", whiteSpace: "nowrap", overflow: "hidden", width: `${100 / months}%`, boxSizing: "border-box" }}>
+                {m.toLocaleDateString(undefined, { month: "short" })}{m.getMonth() === 0 || i === 0 ? ` ${String(m.getFullYear()).slice(2)}` : ""}
+              </div>
+            ))}
+          </div>
+        </div>
+        {athletes.map(a => {
+          const entry = seasons[a.id];
+          const phases = seasonPhasesSorted(entry);
+          const lanes = seasonLanes(phases);
+          const span = planSpan(plans[a.id]);
+          const spanBox = span && clip(span.start, span.end);
+          const h = Math.max(1, lanes.length) * (laneH + 3) + 12;
+          const off = entry && entry.on === false;
+          return (
+            <div key={a.id} style={{ display: "flex", borderBottom: `1px solid ${C.border}`, minHeight: h }}>
+              <button onClick={() => onEdit(a.id)} title={`Edit ${a.name}'s season`} style={{ width: nameW, flexShrink: 0, textAlign: "left", background: "none", border: "none", borderRight: `1px solid ${C.border}`, padding: isMobile ? "4px 6px" : "6px 10px", cursor: "pointer", color: C.white, fontSize: isMobile ? 11 : 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {isMobile ? a.name.split(" ")[0] : a.name}
+                {off && <div style={{ ...mono, fontSize: 9, color: C.muted }}>hidden on month</div>}
+              </button>
+              <div onClick={() => onEdit(a.id)} style={{ flex: 1, position: "relative", cursor: "pointer", opacity: off ? 0.55 : 1 }}>
+                {monthTicks.slice(1).map((m, i) => <div key={i} style={{ position: "absolute", left: `${pct(dateKey(m))}%`, top: 0, bottom: 0, borderLeft: `1px solid ${C.border}` }} />)}
+                {todayLeft != null && <div style={{ position: "absolute", left: `${todayLeft}%`, top: 0, bottom: 0, borderLeft: `2px solid ${C.orange}`, opacity: 0.7 }} />}
+                {spanBox && <div title={`Written plan: ${span.start} to ${span.end}`} style={{ position: "absolute", left: `${spanBox.left}%`, width: `${spanBox.width}%`, bottom: 2, height: 3, borderRadius: 2, background: C.muted, opacity: 0.6 }} />}
+                {lanes.map((lane, li) => lane.map(p => {
+                  const box = clip(p.start, p.end);
+                  if (!box) return null;
+                  return (
+                    <div key={p.id} title={`${seasonPhaseLabel(p)}${p.note && p.type !== "other" ? ` (${p.note})` : ""}: ${p.start} to ${p.end}`}
+                      style={{ position: "absolute", left: `${box.left}%`, width: `${box.width}%`, top: 5 + li * (laneH + 3), height: laneH, background: seasonType(p.type).color, borderRadius: 3, borderRight: `1px solid ${C.black}`, boxSizing: "border-box", ...mono, fontSize: isMobile ? 8 : 10, color: "#fff", lineHeight: `${laneH}px`, padding: "0 4px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {seasonPhaseLabel(p)}
+                    </div>
+                  );
+                }))}
+                {!phases.length && <div style={{ ...mono, fontSize: 11, color: C.muted, padding: "0 8px", lineHeight: `${h}px` }}>+ Add season</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 10, ...mono, fontSize: 10, color: C.muted }}>
+        {SEASON_PHASE_TYPES.map(t => <span key={t.id}><span style={{ color: t.color }}>■</span> {t.label}</span>)}
+        <span><span style={{ color: C.muted }}>▬</span> written plan</span>
+      </div>
+    </div>
+  );
+}
+
+function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coachKey = "admin", seasons = {}, onEditSeason }) {
   const isMobile = useIsMobile();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
   const key = d => d.toLocaleDateString("en-CA");
+  // v48: Month grid or Season timeline; "Phases" overlays season phases on the grid. Remembered per device.
+  const [view, setView] = useState(() => { try { return localStorage.getItem("rp_cal_view") === "season" ? "season" : "month"; } catch (e) { return "month"; } });
+  const pickView = v => { setView(v); try { localStorage.setItem("rp_cal_view", v); } catch (e) {} };
+  const [showPhases, setShowPhases] = useState(() => { try { return localStorage.getItem("rp_cal_phases") === "1"; } catch (e) { return false; } });
+  const togglePhases = () => setShowPhases(v => { try { localStorage.setItem("rp_cal_phases", v ? "0" : "1"); } catch (e) {} return !v; });
   // Coach's own markers.
   const [markers, setMarkers] = useState(null);
   const [adding, setAdding] = useState(false);
@@ -6807,6 +7054,9 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
     (markers || []).forEach(m => { if (/^\d{4}-\d{2}-\d{2}$/.test(m.date || "")) push(byDay, m.date, { kind: "marker", m, a: { id: m.id, name: m.text || "" } }); });
     return { byDay, deloadByDay, undated };
   }, [athletes, plans, markers]);
+  // Season phases by day, for athletes whose season is switched on.
+  const seasonAthletes = athletes.filter(a => seasons[a.id] && seasons[a.id].on !== false && seasonPhasesSorted(seasons[a.id]).length);
+  const phaseOn = (a, k) => seasonPhasesSorted(seasons[a.id]).filter(p => p.start <= k && p.end >= k);
 
   // Grid: weeks start Monday.
   const first = cursor;
@@ -6816,6 +7066,7 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
   const cells = Math.ceil((lead + dim) / 7) * 7;
   const days = Array.from({ length: cells }, (_, i) => add(gridStart, i));
   const monthLabel = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  const viewPill = on => ({ ...mono, fontSize: 11, padding: "5px 11px", borderRadius: 14, border: `1px solid ${on ? C.orange : C.border}`, background: on ? "rgba(61,158,122,0.12)" : "none", color: on ? C.orange : C.muted, cursor: "pointer" });
 
   const endColor = n => n < 0 ? C.gray3 : n <= 7 ? "#c0392b" : n <= 14 ? "#b07d2b" : C.orange;
   const DUE_COLOR = "#2e8b6e";
@@ -6864,6 +7115,18 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
           <button onClick={() => { setAdding(false); setNewText(""); }} style={navBtn}>Cancel</button>
         </div>
       )}
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+        <button onClick={() => pickView("month")} style={viewPill(view === "month")}>Month</button>
+        <button onClick={() => pickView("season")} style={viewPill(view === "season")}>Season</button>
+        {view === "month" && (
+          <label style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: 8, ...mono, fontSize: 11, color: C.muted, cursor: "pointer" }}>
+            <input type="checkbox" checked={showPhases} onChange={togglePhases} style={{ width: 16, height: 16 }} /> Phases
+          </label>
+        )}
+      </div>
+      {view === "season" ? (
+        <SeasonTimeline athletes={athletes} plans={plans} seasons={seasons} cursor={cursor} onEdit={id => onEditSeason && onEditSeason(id)} />
+      ) : (<>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10, ...mono, fontSize: 10, color: C.muted }}>
         <span><span style={{ color: "#c0392b" }}>■</span> ends ≤7 days</span>
         <span><span style={{ color: "#b07d2b" }}>■</span> ends ≤14 days</span>
@@ -6885,6 +7148,17 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
           return (
             <div key={k} style={{ minHeight: isMobile ? 64 : 96, padding: isMobile ? 2 : 5, borderRight: (i % 7 !== 6) ? `1px solid ${C.border}` : "none", borderBottom: `1px solid ${C.border}`, background: deloads.length ? "rgba(122,159,194,0.13)" : "transparent", opacity: inMonth ? 1 : 0.4, minWidth: 0 }}>
               <div style={{ ...mono, fontSize: 10, color: isToday ? "#fff" : C.muted, background: isToday ? C.orange : "none", borderRadius: 10, padding: isToday ? "1px 6px" : 0, display: "inline-block" }}>{d.getDate()}</div>
+              {showPhases && seasonAthletes.map(a => {
+                const ph = phaseOn(a, k).slice(-1)[0]; // overlapping: the one that started last (e.g. a comp inside a base phase)
+                if (!ph) return <div key={a.id} style={{ height: isMobile ? 5 : 13, marginTop: 2 }} />;
+                const labelHere = !isMobile && (ph.start === k || i % 7 === 0);
+                return (
+                  <div key={a.id} onClick={() => onEditSeason && onEditSeason(a.id)} title={`${a.name}: ${seasonPhaseLabel(ph)} (${ph.start} to ${ph.end})`}
+                    style={{ ...mono, height: isMobile ? 5 : 13, marginTop: 2, marginLeft: isMobile ? -2 : -5, marginRight: isMobile ? -2 : -5, paddingLeft: 4, background: seasonType(ph.type).color, opacity: 0.85, fontSize: 9, lineHeight: "13px", color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", cursor: "pointer" }}>
+                    {labelHere ? `${a.name.split(" ")[0]} · ${seasonPhaseLabel(ph)}` : ""}
+                  </div>
+                );
+              })}
               {evs.map(chip)}
               {deloads.length > 0 && !isMobile && (
                 <div title={deloads.map(a => a.name).join(", ")} style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -6921,7 +7195,25 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
             Not on the calendar (no block start or pinned week date): {undated.map(a => a.name).join(", ")}
           </div>
         )}
+        {showPhases && (() => {
+          const mk = key(first), me = key(new Date(first.getFullYear(), first.getMonth() + 1, 0));
+          const rows = seasonAthletes.flatMap(a => seasonPhasesSorted(seasons[a.id]).filter(p => p.start <= me && p.end >= mk).map(p => ({ a, p })));
+          if (!rows.length) return seasonAthletes.length ? null : <div style={{ ...mono, fontSize: 11, color: C.muted, marginTop: 10 }}>No seasons switched on yet. Add one from the Season tab.</div>;
+          return (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, marginBottom: 6 }}>Phases this month</div>
+              {rows.map(({ a, p }) => (
+                <button key={a.id + p.id} onClick={() => onEditSeason && onEditSeason(a.id)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", background: "none", border: "none", borderBottom: `1px solid ${C.border}`, padding: "7px 2px", cursor: "pointer" }}>
+                  <span style={{ width: 8, height: 8, borderRadius: 2, flexShrink: 0, background: seasonType(p.type).color }} />
+                  <span style={{ fontSize: 13, color: C.white, flex: 1, minWidth: 0 }}>{a.name}: {seasonPhaseLabel(p)}{p.note && p.type !== "other" ? ` (${p.note})` : ""}</span>
+                  <span style={{ ...mono, fontSize: 11, color: C.muted, flexShrink: 0 }}>{parseLocalDate(p.start).toLocaleDateString(undefined, { month: "short", day: "numeric" })} to {parseLocalDate(p.end).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
+                </button>
+              ))}
+            </div>
+          );
+        })()}
       </div>
+      </>)}
     </div>
   );
 }
@@ -7903,6 +8195,15 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   // v32: per-coach to-do note — floating panel that stays open beside the
   // plan editor. Keyed by coachId ('admin' for the admin account).
   const coachNoteKey = isAdmin ? "admin" : (coachId || "admin");
+  // v48: season phases (multi-month outline per athlete), kept outside the plans.
+  const [seasons, setSeasons] = useState({});
+  const [seasonFor, setSeasonFor] = useState(null); // athlete id whose season sheet is open
+  useEffect(() => {
+    let alive = true;
+    dbGetSeasons(coachNoteKey).then(v => { if (alive) setSeasons(v); }).catch(() => {});
+    return () => { alive = false; };
+  }, [coachNoteKey]);
+  const saveSeasonFor = async (athleteId, entry) => { const all = await dbSaveSeason(coachNoteKey, athleteId, entry); setSeasons(all); };
   const [showTodo, setShowTodo] = useState(false);
   const [todoText, setTodoText] = useState("");
   const [todoLoaded, setTodoLoaded] = useState(false);
@@ -8064,6 +8365,9 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               {selected && athletes.some(a => a.id === selected.id) && (
                 <button onClick={() => { setMobileMenuOpen(false); openPasswords(selected.id); }} title={`${selected.name}'s password`} style={btnS(false)}>🔑</button>
               )}
+              {selected && selected.id !== TEMPLATE_CREATOR_ID && athletes.some(a => a.id === selected.id) && (
+                <button onClick={() => { setMobileMenuOpen(false); setSeasonFor(selected.id); }} title={`${selected.name}'s season`} style={btnS(false)}>🗓</button>
+              )}
               {/* v42: inbox on mobile (was desktop-only) */}
               <div style={{ position: "relative", display: "inline-block" }}>
                 <button onClick={() => { setMobileMenuOpen(false); onOpenInbox(selectedId || null); }} title="Athlete notes" style={btnS(false)}>💬</button>
@@ -8094,6 +8398,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <button onClick={undo} disabled={!canUndo} title="Undo" style={{ ...mono, fontSize: 13, padding: "4px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: canUndo ? C.muted : C.gray3, cursor: canUndo ? "pointer" : "default" }}>↩</button>
             <button onClick={redo} disabled={!canRedo} title="Redo" style={{ ...mono, fontSize: 13, padding: "4px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: canRedo ? C.muted : C.gray3, cursor: canRedo ? "pointer" : "default" }}>↪</button>
             <button onClick={() => openPasswords(selectedId)} style={btnS(false)}>🔑</button>
+            {selected && selected.id !== TEMPLATE_CREATOR_ID && athletes.some(a => a.id === selected.id) && <button onClick={() => setSeasonFor(selected.id)} style={btnS(false)} title={`${selected.name}'s season phases`}>🗓 Season</button>}
             <div style={{ position: "relative", display: "inline-block" }}>
               <button onClick={() => onOpenInbox(selectedId || null)} style={btnS(false)}>💬 Messages</button>
               {unreadComments?.length > 0 && <span style={{ position: "absolute", top: -4, right: -4, background: "#c0392b", color: "#fff", borderRadius: "50%", width: 16, height: 16, fontSize: 9, display: "flex", alignItems: "center", justifyContent: "center" }}>{unreadComments.length}</span>}
@@ -8271,7 +8576,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           ) : selectedId === SIMULATOR_PAGE_ID ? (
             <SimulatorPage />
           ) : selectedId === CALENDAR_PAGE_ID ? (
-            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin)} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} />
+            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin)} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} seasons={seasons} onEditSeason={setSeasonFor} />
           ) : selectedId === ATHLETE_LOGS_PAGE_ID ? (
             <AthleteLogsPage athletes={athletes} getVolumeMultiplier={getVolumeMultiplier} />
           ) : mode === "coach" ? (
@@ -8812,6 +9117,10 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
         </div>
       )}
 
+      {seasonFor && (() => {
+        const a = athletes.find(x => x.id === seasonFor) || (allAthletes || []).find(x => x.id === seasonFor);
+        return a ? <SeasonEditor key={seasonFor} athlete={a} entry={seasons[seasonFor]} onSave={entry => saveSeasonFor(seasonFor, entry)} onClose={() => setSeasonFor(null)} /> : null;
+      })()}
       {showPasswords && (() => {
         // v46: phone-friendly. Inputs at 16px (iOS zooms anything smaller and
         // the PWA can't zoom back), no auto-capitalise/correct (iOS capitalised
