@@ -6705,9 +6705,11 @@ const DEFAULT_CALENDAR_MARKERS = [
   { id: "gabe-sampliner-start", date: "2026-12-08", text: "Gabe Sampliner: base plan starts (plan due)" },
 ];
 const calendarMarkersKey = k => `${k}:calendar-markers`;
-function calendarAthletesFor(athletes, isAdmin) {
+// v49: an admin's own athletes are coach_id "admin" or unassigned (e.g. Patrick Daly).
+const isAdminOwnAthlete = a => !a.coach_id || a.coach_id === "admin";
+function calendarAthletesFor(athletes, isAdmin, showOthers = false) {
   if (!isAdmin) return athletes;
-  return athletes.filter(a => (!a.coach_id || a.coach_id === "admin") && !CALENDAR_HIDDEN_IDS.has(a.id));
+  return athletes.filter(a => (showOthers || isAdminOwnAthlete(a)) && !CALENDAR_HIDDEN_IDS.has(a.id));
 }
 const CALENDAR_END_DEFAULTS = { "6dhmy18": "2026-12-13" }; // Amelia Bowman
 function planWeekStarts(plan) {
@@ -6988,7 +6990,7 @@ function SeasonTimeline({ athletes, plans, seasons, onEdit, cursor }) {
   );
 }
 
-function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coachKey = "admin", seasons = {}, onEditSeason }) {
+function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coachKey = "admin", seasons = {}, onEditSeason, showOthers = false, onToggleOthers, otherCount = 0 }) {
   const isMobile = useIsMobile();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const [cursor, setCursor] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1));
@@ -7121,6 +7123,11 @@ function CoachCalendarPage({ athletes, plans, onOpenAthlete, onPlanChange, coach
         {view === "month" && (
           <label style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: 8, ...mono, fontSize: 11, color: C.muted, cursor: "pointer" }}>
             <input type="checkbox" checked={showPhases} onChange={togglePhases} style={{ width: 16, height: 16 }} /> Phases
+          </label>
+        )}
+        {onToggleOthers && otherCount > 0 && (
+          <label title="Show athletes who belong to other coaches" style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: 8, ...mono, fontSize: 11, color: showOthers ? C.orange : C.muted, cursor: "pointer" }}>
+            <input type="checkbox" checked={showOthers} onChange={onToggleOthers} style={{ width: 16, height: 16 }} /> Other coaches ({otherCount})
           </label>
         )}
       </div>
@@ -8245,6 +8252,24 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   // Remembered per device.
   const [namesOnly, setNamesOnly] = useState(() => { try { return localStorage.getItem("rp_names_only") === "1"; } catch (_) { return false; } });
   const toggleNamesOnly = () => setNamesOnly(v => { const n = !v; try { localStorage.setItem("rp_names_only", n ? "1" : "0"); } catch (_) {} return n; });
+  // v49: admin sees only their own athletes (list, calendar, season) unless
+  // "Other coaches" is switched on. Remembered per device; off by default.
+  const [showOthers, setShowOthers] = useState(() => { try { return localStorage.getItem("rp_show_other_coaches") === "1"; } catch (_) { return false; } });
+  const otherAthletes = isAdmin ? athletes.filter(a => !isAdminOwnAthlete(a)) : [];
+  const otherCount = otherAthletes.length;
+  const othersOn = isAdmin && showOthers;
+  const toggleShowOthers = () => {
+    const n = !showOthers;
+    setShowOthers(n);
+    try { localStorage.setItem("rp_show_other_coaches", n ? "1" : "0"); } catch (_) {}
+    // Hiding others while one of theirs is open: go back to the list.
+    if (!n && selectedId && otherAthletes.some(a => a.id === selectedId)) setSelectedId(null);
+  };
+  const coachNameFor = id => (coaches || []).find(c => c.id === id)?.name || "Another coach";
+  // Own athletes first (original order), then each other coach's group.
+  const rosterAthletes = !isAdmin ? athletes : othersOn
+    ? [...athletes.filter(isAdminOwnAthlete), ...[...otherAthletes].sort((x, y) => coachNameFor(x.coach_id).localeCompare(coachNameFor(y.coach_id)) || String(x.coach_id).localeCompare(String(y.coach_id)))]
+    : athletes.filter(isAdminOwnAthlete);
 
   const selected = selectedId === TEMPLATE_CREATOR_ID
     ? { id: TEMPLATE_CREATOR_ID, name: "Template Creator", type: "Adult Recreational", level: "" }
@@ -8445,6 +8470,12 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <button onClick={() => setSidebarOpen(o => !o)} style={{ background: "none", border: `1px solid ${C.border}`, color: C.muted, width: 22, height: 22, borderRadius: 4, cursor: "pointer", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>{sidebarOpen ? "«" : "»"}</button>
             </div>
           </div>
+          {sidebarOpen && isAdmin && otherCount > 0 && (
+            <label title="Show athletes who belong to other coaches" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: isMobile ? "10px 12px" : "7px 10px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", minWidth: 200, ...mono, fontSize: isMobile ? 12 : 10, letterSpacing: 0.5, color: showOthers ? C.orange : C.muted }}>
+              <span>Other coaches' athletes ({otherCount})</span>
+              <input type="checkbox" checked={showOthers} onChange={toggleShowOthers} style={{ width: isMobile ? 20 : 14, height: isMobile ? 20 : 14, margin: 0, accentColor: C.orange }} />
+            </label>
+          )}
           {sidebarOpen && (
             <div style={{ flex: 1, overflowY: "auto", padding: 8 }}>
               {/* Template Creator — fixed entry */}
@@ -8484,8 +8515,12 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               </div>
               </>}
               <div style={{ borderBottom: `1px solid ${C.border}`, marginBottom: 6 }} />
-              {athletes.map(a => (
-                <div key={a.id} style={{ position: "relative", marginBottom: 2 }}
+              {rosterAthletes.map((a, i) => (
+                <React.Fragment key={a.id}>
+                {othersOn && !isAdminOwnAthlete(a) && (i === 0 || rosterAthletes[i - 1].coach_id !== a.coach_id) && (
+                  <div style={{ ...mono, fontSize: 9, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, padding: "10px 4px 4px", marginTop: 4, borderTop: `1px solid ${C.border}` }}>{coachNameFor(a.coach_id)}'s athletes</div>
+                )}
+                <div style={{ position: "relative", marginBottom: 2 }}
                   onMouseEnter={e => { const b=e.currentTarget.querySelector(".athlete-actions"); if(b) b.style.opacity="1"; }}
                   onMouseLeave={e => { const b=e.currentTarget.querySelector(".athlete-actions"); if(b) b.style.opacity="0"; }}>
                   <button onClick={() => setSelectedId(a.id)} style={{ width: "100%", textAlign: "left", background: selectedId===a.id?C.gray2:"none", border: `1px solid ${selectedId===a.id?C.orange:"transparent"}`, borderRadius: 6, padding: namesOnly ? "7px 52px 7px 12px" : "10px 52px 10px 12px", cursor: "pointer" }}>
@@ -8532,6 +8567,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                     <button title="Remove athlete" onClick={() => setConfirmDelete(a.id)} style={{ background: "none", border: "none", color: "#a05555", cursor: "pointer", fontSize: 13, padding: "2px 5px" }}>✕</button>
                   </div>
                 </div>
+                </React.Fragment>
               ))}
             </div>
           )}
@@ -8552,7 +8588,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                 style={{ width: "100%", height: 32, background: selectedId===VOLUME_TIERS_PAGE_ID?"rgba(224,122,58,0.15)":"none", border: "none", borderLeft: `2px solid ${selectedId===VOLUME_TIERS_PAGE_ID?C.orange:"transparent"}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: selectedId===VOLUME_TIERS_PAGE_ID?C.orange:C.muted, fontSize: 10 }}>
                 ⚖
               </button>}
-              {athletes.map(a => (
+              {rosterAthletes.map(a => (
                 <button key={a.id} onClick={() => { setSelectedId(a.id); setSidebarOpen(true); }}
                   title={a.name}
                   style={{ width: "100%", height: 32, background: selectedId===a.id?"rgba(61,158,122,0.15)":"none", border: "none", borderLeft: `2px solid ${selectedId===a.id?C.orange:"transparent"}`, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: selectedId===a.id?C.orange:C.muted, fontSize: 10 }}>
@@ -8576,7 +8612,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           ) : selectedId === SIMULATOR_PAGE_ID ? (
             <SimulatorPage />
           ) : selectedId === CALENDAR_PAGE_ID ? (
-            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin)} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} seasons={seasons} onEditSeason={setSeasonFor} />
+            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin, othersOn)} showOthers={showOthers} onToggleOthers={isAdmin ? toggleShowOthers : undefined} otherCount={otherCount} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} seasons={seasons} onEditSeason={setSeasonFor} />
           ) : selectedId === ATHLETE_LOGS_PAGE_ID ? (
             <AthleteLogsPage athletes={athletes} getVolumeMultiplier={getVolumeMultiplier} />
           ) : mode === "coach" ? (
