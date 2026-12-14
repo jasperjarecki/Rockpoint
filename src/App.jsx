@@ -9835,7 +9835,8 @@ function AppInner() {
     </div>
   );
 
-  if (!session) return (
+  if (!session) return (<>
+    {emailFormPreview() && <EmailPrompt athleteId={null} />}
     <LoginScreen athletes={athletes} credentials={credentials} coaches={coaches}
       onLoginAthlete={(id) => {
         const s = { role: "athlete", athleteId: id };
@@ -9851,7 +9852,7 @@ function AppInner() {
         const s = { role: "coach", isAdmin: false, coachId };
         try { localStorage.setItem("rp_session", JSON.stringify(s)); } catch(e) {}
         setSession(s);
-      }} />
+      }} /></>
   );
 
   // v44: visible when progress saves failed after retries (they also retry on reconnect)
