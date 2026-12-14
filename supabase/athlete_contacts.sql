@@ -11,26 +11,17 @@ create table if not exists public.athlete_contacts (
 alter table public.athlete_contacts enable row level security;
 revoke all on public.athlete_contacts from anon;
 
--- Draft rules, to match the lockdown's sign-in claims (app_metadata role,
--- athlete_id, coach_id). Adjust names here if the lockdown settles on others.
-create policy "athlete reads own contact" on public.athlete_contacts
+-- Access rules use the lockdown's helper functions (rp_can_access_athlete:
+-- admin all, coach own athletes, athlete own row).
+create policy "read contacts you can access" on public.athlete_contacts
   for select to authenticated
-  using (athlete_id = auth.jwt() -> 'app_metadata' ->> 'athlete_id');
-create policy "athlete adds own contact" on public.athlete_contacts
+  using (public.rp_can_access_athlete(athlete_id));
+create policy "add own contact" on public.athlete_contacts
   for insert to authenticated
-  with check (athlete_id = auth.jwt() -> 'app_metadata' ->> 'athlete_id');
-create policy "athlete updates own contact" on public.athlete_contacts
+  with check (athlete_id = public.rp_athlete_id()
+              or (public.rp_is_coach() and public.rp_can_access_athlete(athlete_id)));
+create policy "update own contact" on public.athlete_contacts
   for update to authenticated
-  using (athlete_id = auth.jwt() -> 'app_metadata' ->> 'athlete_id')
-  with check (athlete_id = auth.jwt() -> 'app_metadata' ->> 'athlete_id');
-create policy "admin reads all contacts" on public.athlete_contacts
-  for select to authenticated
-  using (auth.jwt() -> 'app_metadata' ->> 'role' = 'admin');
-create policy "coach reads own athletes' contacts" on public.athlete_contacts
-  for select to authenticated
-  using (
-    auth.jwt() -> 'app_metadata' ->> 'role' = 'coach'
-    and exists (select 1 from public.athletes a
-                where a.id = athlete_contacts.athlete_id
-                  and a.coach_id = auth.jwt() -> 'app_metadata' ->> 'coach_id')
-  );
+  using (public.rp_can_access_athlete(athlete_id))
+  with check (athlete_id = public.rp_athlete_id()
+              or (public.rp_is_coach() and public.rp_can_access_athlete(athlete_id)));
