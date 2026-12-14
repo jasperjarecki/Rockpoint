@@ -999,24 +999,48 @@ function retryFailedProgress() {
   items.forEach(i => saveProgressEntry(i.aid, i.dayKey, i.exId, i.value));
 }
 if (typeof window !== "undefined") window.addEventListener("online", () => { if (_failedProgress.length) retryFailedProgress(); });
-async function dbGetCredentials() {
-  const { data, error } = await sb.from("credentials").select("*");
+// Sign-in: every athlete and coach has a real Supabase account. Passwords are
+// stored hashed by Supabase and never come back to the app. Coaches can set a
+// new password but can't read one.
+// Which athletes (and, for the admin, which coaches) have a password set.
+async function dbGetPasswordStatus() {
+  const { data, error } = await sb.rpc("rp_password_status");
   if (error) throw error;
   const result = {};
-  (data || []).forEach(row => { result[row.athlete_id] = row.password; });
+  (data || []).forEach(row => { if (row.kind === "athlete") result[row.ref_id] = true; });
   return result;
 }
-async function dbUpsertCredential(athleteId, password) {
-  // v46: surface failures so the Passwords sheet can say it didn't save.
-  const { error } = password
-    ? await sb.from("credentials").upsert({ athlete_id: athleteId, password })
-    : await sb.from("credentials").delete().eq("athlete_id", athleteId);
+// kind: "athlete" | "coach" | "admin". A blank athlete password removes it.
+async function dbSetPassword(kind, id, password) {
+  const { error } = await sb.rpc("rp_set_password", { p_kind: kind, p_id: id, p_password: password });
   if (error) throw error;
 }
-async function dbGetCoachPassword() { const { data } = await sb.from("coach_settings").select("password").eq("id", 1).single(); return data?.password || ""; }
-async function dbSetCoachPassword(password) { await sb.from("coach_settings").upsert({ id: 1, password }); }
-async function dbGetCoaches() { const { data, error } = await sb.from("coaches").select("*"); if (error) throw error; return data || []; }
-async function dbUpsertCoach(c) { await sb.from("coaches").upsert({ id: c.id, name: c.name, password: c.password }); }
+async function dbGetCoaches() { const { data, error } = await sb.from("coaches").select("id,name"); if (error) throw error; return data || []; }
+async function dbAddCoach(c) { const { error } = await sb.from("coaches").insert({ id: c.id, name: c.name, password: c.password }); if (error) throw error; }
+async function dbRenameCoach(id, name) { const { error } = await sb.from("coaches").update({ name }).eq("id", id); if (error) throw error; }
+// Map a signed-in Supabase user to the app's session shape.
+function sessionFromAuth(authSession) {
+  const md = authSession?.user?.app_metadata || {};
+  if (md.rp_role === "athlete" && md.athlete_id) return { role: "athlete", athleteId: md.athlete_id };
+  if (md.rp_role === "admin") return { role: "coach", isAdmin: true };
+  if (md.rp_role === "coach" && md.coach_id) return { role: "coach", isAdmin: false, coachId: md.coach_id };
+  return null;
+}
+// Returns the session on success, or an error message.
+async function signInWithName(kind, name, password) {
+  const { data: email, error: lookupError } = await sb.rpc("rp_login_email", { p_kind: kind, p_name: name || "" });
+  if (lookupError) return { error: "Couldn't connect. Check your connection and try again." };
+  if (!email) return { error: kind === "athlete" ? "Name not found, or no password set. Check your spelling or ask your coach." : "Incorrect name or password." };
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) {
+    const msg = (error.message || "").toLowerCase();
+    if (msg.includes("invalid")) return { error: kind === "athlete" ? "Incorrect password." : "Incorrect name or password." };
+    return { error: "Couldn't sign in. Check your connection and try again." };
+  }
+  const s = sessionFromAuth(data.session);
+  if (!s) { await sb.auth.signOut(); return { error: "This account isn't set up yet. Contact your coach." }; }
+  return { session: s };
+}
 async function dbDeleteCoach(id) { await sb.from("coaches").delete().eq("id", id); }
 async function dbGetTemplates(coachId) {
   const q = coachId ? sb.from("templates").select("*").eq("coach_id", coachId) : sb.from("templates").select("*").is("coach_id", null);
@@ -6298,29 +6322,36 @@ function InstallPrompt({ hidden = false }) {
   );
 }
 
-function LoginScreen({ athletes, credentials, coaches, onLoginAthlete, onLoginCoach, onLoginSubCoach }) {
+function LoginScreen({ onLogin }) {
   const [tab, setTab] = useState("athlete");
   const [selectedAthlete, setSelectedAthlete] = useState("");
   const [coachName, setCoachName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [coachNames, setCoachNames] = useState([]);
+  useEffect(() => {
+    sb.rpc("rp_login_coach_names").then(({ data }) => { if (Array.isArray(data)) setCoachNames(data.map(r => r.name)); }).catch(() => {});
+  }, []);
 
-  const handleAthleteLogin = () => {
+  const finish = (res) => {
+    if (res.session) { onLogin(res.session); return; }
+    setError(res.error);
+  };
+  const handleAthleteLogin = async () => {
+    if (busy) return;
     if (!selectedAthlete.trim()) { setError("Please enter your name."); return; }
-    const match = athletes.find(a => a.name.toLowerCase() === selectedAthlete.trim().toLowerCase());
-    if (!match) { setError("Name not found. Check your spelling."); return; }
-    if (!credentials[match.id]) { setError("No password set. Contact your coach."); return; }
-    if (credentials[match.id] !== password) { setError("Incorrect password."); return; }
-    onLoginAthlete(match.id);
+    if (!password) { setError("Please enter your password."); return; }
+    setBusy(true);
+    try { finish(await signInWithName("athlete", selectedAthlete.trim(), password)); }
+    finally { setBusy(false); }
   };
   const handleCoachLogin = async () => {
-    // check admin password first
-    const actual = await dbGetCoachPassword();
-    if (!actual || password === actual) { onLoginCoach(); return; }
-    // check sub-coaches
-    const match = coaches.find(c => c.name.toLowerCase() === coachName.toLowerCase() && c.password === password);
-    if (match) { onLoginSubCoach(match.id); return; }
-    setError("Incorrect name or password.");
+    if (busy) return;
+    if (!password) { setError("Please enter your password."); return; }
+    setBusy(true);
+    try { finish(await signInWithName(coachName ? "coach" : "admin", coachName, password)); }
+    finally { setBusy(false); }
   };
 
   const inputStyle = { width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 8, padding: "14px 16px", color: C.white, fontSize: 15, outline: "none", marginBottom: 14 };
@@ -6351,16 +6382,16 @@ function LoginScreen({ athletes, credentials, coaches, onLoginAthlete, onLoginCo
               <div style={{ fontSize: 11, color: C.muted, marginBottom: 6 }}>Name</div>
               <select value={coachName} onChange={e => { setCoachName(e.target.value); setError(""); }} style={{ ...inputStyle, appearance: "none", WebkitAppearance: "none", cursor: "pointer" }}>
                 <option value="">— Jasper (Admin) —</option>
-                {coaches.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+                {coachNames.map(n => <option key={n} value={n}>{n}</option>)}
               </select>
               <div style={{ fontSize: 11, color: C.muted, marginBottom: 6 }}>Password</div>
               <input type="password" value={password} onChange={e => { setPassword(e.target.value); setError(""); }} onKeyDown={e => e.key==="Enter"&&handleCoachLogin()} placeholder="Enter password" style={inputStyle} />
             </>
           )}
           {error && <div style={{ ...mono, fontSize: 11, color: "#a05555", marginBottom: 14, padding: "8px 12px", background: "rgba(160,85,85,0.08)", borderRadius: 6 }}>{error}</div>}
-          <button onClick={tab==="athlete"?handleAthleteLogin:handleCoachLogin}
-            style={{ width: "100%", padding: "15px", borderRadius: 8, border: "none", background: C.orange, color: "#fff", cursor: "pointer", ...bebas, fontSize: 22, letterSpacing: 2 }}>
-            {tab==="athlete"?"LOG IN":"ENTER COACH VIEW"}
+          <button onClick={tab==="athlete"?handleAthleteLogin:handleCoachLogin} disabled={busy}
+            style={{ width: "100%", padding: "15px", borderRadius: 8, border: "none", background: C.orange, color: "#fff", cursor: busy ? "default" : "pointer", opacity: busy ? 0.7 : 1, ...bebas, fontSize: 22, letterSpacing: 2 }}>
+            {busy ? "SIGNING IN..." : tab==="athlete"?"LOG IN":"ENTER COACH VIEW"}
           </button>
         </div>
         <div style={{ textAlign: "center", marginTop: 20, ...mono, fontSize: 10, color: C.muted }}>rockpointcoaching.com</div>
@@ -8143,7 +8174,7 @@ function LibraryBoard({ isMobile, plans = {}, onClose }) {
   );
 }
 
-function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onUpdateCoachPassword, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages, showOthers = false, onToggleOthers, isMine: isMineProp, onSaveMyOverrides }) {
+function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages, showOthers = false, onToggleOthers, isMine: isMineProp, onSaveMyOverrides }) {
   const [selectedId, setSelectedId] = useState(null);
   const [mode, setMode] = useState("coach");
   const [sharedWeekIdx, setSharedWeekIdx] = useState(0);
@@ -8251,7 +8282,6 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   const [pwFocusId, setPwFocusId] = useState(null);
   const [pwFilter, setPwFilter] = useState("");
   const [pwError, setPwError] = useState("");
-  const coachPwLoaded = React.useRef(null); // admin password as fetched; null until loaded
 
   // Names-only roster: collapses athlete cards to just the name (+ unread dot).
   // Remembered per device.
@@ -8360,35 +8390,31 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   };
   // v46: open the sheet right away (it used to wait on the admin-password
   // fetch, so a slow or failed request on a phone meant nothing appeared).
+  // Passwords are write-only now: the boxes start empty, and typing a new
+  // password replaces the old one. `credentials` only says who has one.
   const openPasswords = async (focusId = null) => {
-    setDraftCreds({ ...credentials });
+    setDraftCreds({});
     setPwFocusId(focusId && athletes.some(a => a.id === focusId) ? focusId : null);
     setPwFilter("");
     setPwError("");
-    coachPwLoaded.current = null;
     setDraftCoachPw("");
     setShowPasswords(true);
-    if (isAdmin) {
-      try { const cp = await dbGetCoachPassword(); coachPwLoaded.current = cp; setDraftCoachPw(cp); } catch (_) {}
-    }
   };
   const savePasswords = async () => {
     setSavingPw(true);
     setPwError("");
     try {
-      // Admin password: only when it loaded, was edited, and isn't blank.
-      const coachPwChanged = isAdmin && coachPwLoaded.current != null && draftCoachPw.trim() && draftCoachPw !== coachPwLoaded.current;
-      if (coachPwChanged) await dbSetCoachPassword(draftCoachPw);
-      // Only write what changed; trim stray spaces a phone keyboard adds.
+      // Trim stray spaces a phone keyboard adds; empty boxes change nothing.
+      const adminPw = draftCoachPw.trim();
+      if (isAdmin && adminPw) await dbSetPassword("admin", "admin", adminPw);
       const next = { ...credentials };
       for (const [aId, raw] of Object.entries(draftCreds)) {
         const pw = (raw || "").trim();
-        if (pw === (credentials[aId] || "")) continue;
-        await dbUpsertCredential(aId, pw);
-        if (pw) next[aId] = pw; else delete next[aId];
+        if (!pw) continue;
+        await dbSetPassword("athlete", aId, pw);
+        next[aId] = true;
       }
       onUpdateCredentials(next);
-      if (coachPwChanged) onUpdateCoachPassword(draftCoachPw);
       setShowPasswords(false);
     } catch (e) {
       setPwError("Couldn't save. Check your connection and try again.");
@@ -9174,8 +9200,8 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                       <input value={editingCoach.name} onChange={e => setEditingCoach(ec => ({...ec, name: e.target.value}))}
                         style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "7px 10px", color: C.white, fontSize: 13, outline: "none" }} />
-                      <input value={editingCoach.password} onChange={e => setEditingCoach(ec => ({...ec, password: e.target.value}))}
-                        placeholder="Password" style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "7px 10px", color: C.white, fontSize: 13, outline: "none" }} />
+                      <input value={editingCoach.password || ""} onChange={e => setEditingCoach(ec => ({...ec, password: e.target.value}))}
+                        placeholder="New password (leave blank to keep)" style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "7px 10px", color: C.white, fontSize: 13, outline: "none" }} />
                       <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
                         <button onClick={() => setEditingCoach(null)} style={{ ...mono, fontSize: 11, padding: "6px 12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>Cancel</button>
                         <button onClick={() => { onUpdateCoach(editingCoach); setEditingCoach(null); }} style={{ ...mono, fontSize: 11, padding: "6px 14px", background: C.orange, border: "none", borderRadius: 5, color: "#fff", cursor: "pointer" }}>Save</button>
@@ -9189,7 +9215,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                           {(allAthletes || athletes).filter(a => a.coach_id === c.id).length} athlete{(allAthletes || athletes).filter(a => a.coach_id === c.id).length !== 1 ? "s" : ""}
                         </div>
                       </div>
-                      <button onClick={() => setEditingCoach({...c})} style={{ ...mono, fontSize: 10, padding: "5px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>✎ Edit</button>
+                      <button onClick={() => setEditingCoach({ id: c.id, name: c.name, password: "" })} style={{ ...mono, fontSize: 10, padding: "5px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer" }}>✎ Edit</button>
                       <button onClick={() => { if(window.confirm(`Remove ${c.name}?`)) onDeleteCoach(c.id); }} style={{ ...mono, fontSize: 10, padding: "5px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: "#a05555", cursor: "pointer" }}>✕</button>
                     </div>
                   )}
@@ -9239,9 +9265,9 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
         const row = (a, highlight) => (
           <div key={a.id} style={{ display: "flex", flexDirection: isMobile ? "column" : "row", alignItems: isMobile ? "stretch" : "center", gap: isMobile ? 6 : 10, marginBottom: isMobile ? 14 : 10, ...(highlight ? { padding: 12, borderRadius: 8, border: `1px solid ${C.orange}`, background: "rgba(61,158,122,0.06)" } : {}) }}>
             <div style={{ flex: isMobile ? "none" : 1, fontSize: isMobile ? 14 : 13, fontWeight: 500, color: C.white, minWidth: 100 }}>
-              {a.name}{!(draftCreds[a.id] || "").trim() && <span style={{ ...mono, fontSize: 10, color: "#a05555", marginLeft: 8 }}>no password</span>}
+              {a.name}{!credentials[a.id] && !(draftCreds[a.id] || "").trim() && <span style={{ ...mono, fontSize: 10, color: "#a05555", marginLeft: 8 }}>no password</span>}
             </div>
-            <input type="text" {...noAuto} value={draftCreds[a.id] || ""} onChange={e => setDraftCreds(d => ({ ...d, [a.id]: e.target.value }))} placeholder="Set password..." style={{ ...pwInput, flex: isMobile ? "none" : 1 }} />
+            <input type="text" {...noAuto} value={draftCreds[a.id] || ""} onChange={e => setDraftCreds(d => ({ ...d, [a.id]: e.target.value }))} placeholder={credentials[a.id] ? "Set. Type a new one to change" : "Set password..."} style={{ ...pwInput, flex: isMobile ? "none" : 1 }} />
           </div>
         );
         return (
@@ -9249,12 +9275,12 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           <div style={{ background: C.gray2, border: isMobile ? "none" : `1px solid ${C.border}`, borderRadius: isMobile ? 0 : 10, width: isMobile ? "100%" : 440, maxWidth: "100%", height: isMobile ? "100%" : "auto", maxHeight: isMobile ? "100%" : "85vh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
             <div style={{ flex: 1, overflowY: "auto", WebkitOverflowScrolling: "touch", padding: isMobile ? "20px 16px 12px" : "28px 28px 12px" }}>
               <div style={{ ...bebas, fontSize: 22, marginBottom: 6 }}>Passwords</div>
-              <p style={{ ...mono, fontSize: 11, color: C.muted, marginBottom: 20 }}>Set passwords for athletes and coach access.</p>
+              <p style={{ ...mono, fontSize: 11, color: C.muted, marginBottom: 20 }}>Passwords are stored securely and can't be shown. Type a new one to replace it.</p>
               {focusA && row(focusA, true)}
               {isAdmin && !focusA && (
                 <div style={{ marginBottom: 20, paddingBottom: 20, borderBottom: `1px solid ${C.border}` }}>
                   <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Admin Password</div>
-                  <input type="text" {...noAuto} value={draftCoachPw} onChange={e => setDraftCoachPw(e.target.value)} placeholder="Set admin password..." style={pwInput} />
+                  <input type="text" {...noAuto} value={draftCoachPw} onChange={e => setDraftCoachPw(e.target.value)} placeholder="Type a new admin password to change it" style={pwInput} />
                 </div>
               )}
               <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, margin: focusA ? "8px 0 10px" : "0 0 10px" }}>{focusA ? "Other athletes" : "Athlete Passwords"}</div>
@@ -9289,7 +9315,8 @@ class AppErrorBoundary extends React.Component {
         <button onClick={() => {
           try { localStorage.removeItem('rp_session'); } catch(e) {}
           this.setState({ hasError: false });
-          window.location.reload();
+          const reload = () => window.location.reload();
+          sb.auth.signOut().then(reload, reload);
         }} style={{ ...mono, fontSize: 13, padding: '12px 28px', borderRadius: 8, border: 'none', background: C.orange, color: '#fff', cursor: 'pointer' }}>
           Log Out &amp; Reload
         </button>
@@ -9310,16 +9337,28 @@ function AppInner() {
   const [credentials, setCredentials] = useState({});
   const [coaches, setCoaches] = useState([]);
   const [templates, setTemplates] = useState([]);
-  const [session, setSession] = useState(() => {
-    try {
-      const saved = localStorage.getItem("rp_session");
-      if (!saved) return null;
-      const parsed = JSON.parse(saved);
-      if (!parsed?.role) { localStorage.removeItem("rp_session"); return null; }
-      if (parsed.role === 'athlete' && !parsed.athleteId) { localStorage.removeItem("rp_session"); return null; }
-      return parsed;
-    } catch(e) { try { localStorage.removeItem("rp_session"); } catch(_) {} return null; }
-  });
+  // The session comes only from a real Supabase sign-in (the role and ids
+  // are in the account's app_metadata, which only the server can set).
+  const [session, setSession] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  useEffect(() => {
+    // The old sign-in kept a hand-made session in localStorage; drop it.
+    try { localStorage.removeItem("rp_session"); } catch(e) {}
+    let cancelled = false;
+    sb.auth.getSession()
+      .then(({ data }) => { if (!cancelled) setSession(sessionFromAuth(data?.session)); })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setAuthReady(true); });
+    const { data: sub } = sb.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") setSession(null);
+    });
+    return () => { cancelled = true; sub?.subscription?.unsubscribe(); };
+  }, []);
+  const signOut = useCallback(() => {
+    setSession(null);
+    sb.auth.signOut().catch(() => {});
+  }, []);
+  const sessionKey = session ? `${session.role}:${session.athleteId || ""}:${session.coachId || ""}:${session.isAdmin ? 1 : 0}` : "";
   const [saved, setSaved] = useState(false);
   const sessionRoleRef = React.useRef(null);
   // Keep ref in sync so useCallback can read role without depending on session
@@ -9396,27 +9435,30 @@ function AppInner() {
     return () => { cancelled = true; document.removeEventListener("visibilitychange", onVis); clearInterval(t); };
   }, [session?.role]);
   useEffect(() => {
+    if (!authReady) return;
+    // Nothing loads until someone signs in: the data is only readable
+    // by a signed-in coach or athlete.
+    if (!session) {
+      progressLoadedRef.current = false;
+      setAthletes([]); setPlans({}); setProgress({}); setCredentials({}); setCoaches([]);
+      setBootError(false);
+      setLoading(false);
+      return;
+    }
+    const isCoachSession = session.role === "coach";
+    setLoading(true);
     (async () => {
       try {
-      let [ath, pln, prg, creds, coachs, libCats, libExs] = await Promise.all([dbGetAthletes(), dbGetPlans(), dbGetProgress(), dbGetCredentials(), dbGetCoaches(), dbGetLibraryCategories(), dbGetLibraryExercises()]);
+      let [ath, pln, prg, creds, coachs, libCats, libExs] = await Promise.all([dbGetAthletes(), dbGetPlans(), dbGetProgress(), isCoachSession ? dbGetPasswordStatus() : Promise.resolve({}), dbGetCoaches(), dbGetLibraryCategories(), dbGetLibraryExercises()]);
       // Rebuild picker from the coach's sorted library (no-op until seeded)
       applyLibraryToPicker(libCats, libExs);
-      // Only seed if BOTH athletes and plans are completely empty (true fresh install)
-      // Using insert (not upsert) so existing plans are never overwritten
-      if (ath.length === 0 && Object.keys(pln).length === 0) {
-        for (const a of SEED_ATHLETES) await dbUpsertAthlete(a);
-        for (const [id, plan] of Object.entries(SEED_PLANS)) {
-          await sb.from("plans").insert({ athlete_id: id, data: plan }).select();
-        }
-        ath = SEED_ATHLETES; pln = SEED_PLANS;
-      }
       setAthletes(ath);
       if (ath.length > 0) dbGetUnreadComments(ath.map(a => a.id)).then(setUnreadComments).catch(e => console.warn('[comments] unread fetch failed:', e)); setPlans(pln); setProgress(prg); progressLoadedRef.current = true; setCredentials(creds); setCoaches(coachs);
       // Validate sub-coach session — if coachId no longer exists, clear and show login
       setSession(prev => {
         if (!prev || prev.role !== 'coach' || prev.isAdmin) return prev;
         const valid = coachs.some(c => c.id === prev.coachId);
-        if (!valid) { try { localStorage.removeItem('rp_session'); } catch(_) {} return null; }
+        if (!valid) { sb.auth.signOut().catch(() => {}); return null; }
         return prev;
       });
       // Daily backup on app load — runs once per day, uses 'daily' type so edit backups can't overwrite it
@@ -9450,7 +9492,7 @@ function AppInner() {
         try { localStorage.setItem('lastDailyBackup', todayKey); } catch(_) {}
       }
       // ensure template creator has a plan
-      if (!pln[TEMPLATE_CREATOR_ID]) {
+      if (isCoachSession && !pln[TEMPLATE_CREATOR_ID]) {
         const blankPlan = { weeks: [{ label: "Week 1", days: [{ label: "Day 1", exercises: [] }] }], published: [], blockStart: "", blockEnd: "", blockNotes: "" };
         await dbUpsertPlan(TEMPLATE_CREATOR_ID, blankPlan);
         pln[TEMPLATE_CREATOR_ID] = blankPlan;
@@ -9463,7 +9505,7 @@ function AppInner() {
         setLoading(false);
       }
     })();
-  }, [bootAttempt]);
+  }, [bootAttempt, authReady, sessionKey]);
 
   // v26: auto-retry a failed boot every 8s — a PWA relaunched on flaky
   // Wi-Fi heals itself without the athlete tapping anything. Manual
@@ -9625,8 +9667,8 @@ function AppInner() {
   }, []);
 
   const addCoach = useCallback(async (c) => {
-    await dbUpsertCoach(c);
-    setCoaches(prev => [...prev, c]);
+    try { await dbAddCoach(c); } catch (e) { console.error('[coach] add failed:', e); window.alert("Couldn't add the coach. Check your connection and try again."); return; }
+    setCoaches(prev => [...prev, { id: c.id, name: c.name }]);
   }, []);
 
   const deleteCoach = useCallback(async (id) => {
@@ -9635,8 +9677,13 @@ function AppInner() {
   }, []);
 
   const updateCoach = useCallback(async (c) => {
-    await dbUpsertCoach(c);
-    setCoaches(prev => prev.map(x => x.id === c.id ? c : x));
+    try {
+      const name = (c.name || "").trim();
+      if (name) await dbRenameCoach(c.id, name);
+      const pw = (c.password || "").trim();
+      if (pw) await dbSetPassword("coach", c.id, pw);
+      if (name) setCoaches(prev => prev.map(x => x.id === c.id ? { ...x, name } : x));
+    } catch (e) { console.error('[coach] update failed:', e); window.alert("Couldn't save the coach. Check your connection and try again."); }
   }, []);
 
   const deleteAthlete = useCallback(async (id) => {
@@ -9776,10 +9823,7 @@ function AppInner() {
     if (loading || bootError) return;
     if (session?.role !== 'athlete') return;
     if (athletes.length === 0) return;
-    if (!athletes.some(a => a.id === session.athleteId)) {
-      try { localStorage.removeItem('rp_session'); } catch(e) {}
-      setSession(null);
-    }
+    if (!athletes.some(a => a.id === session.athleteId)) signOut();
   }, [loading, bootError, session?.role, session?.athleteId, athletes]);
 
   if (loading) return (
@@ -9801,24 +9845,7 @@ function AppInner() {
     </div>
   );
 
-  if (!session) return (
-    <LoginScreen athletes={athletes} credentials={credentials} coaches={coaches}
-      onLoginAthlete={(id) => {
-        const s = { role: "athlete", athleteId: id };
-        try { localStorage.setItem("rp_session", JSON.stringify(s)); } catch(e) {}
-        setSession(s);
-      }}
-      onLoginCoach={() => {
-        const s = { role: "coach", isAdmin: true };
-        try { localStorage.setItem("rp_session", JSON.stringify(s)); } catch(e) {}
-        setSession(s);
-      }}
-      onLoginSubCoach={(coachId) => {
-        const s = { role: "coach", isAdmin: false, coachId };
-        try { localStorage.setItem("rp_session", JSON.stringify(s)); } catch(e) {}
-        setSession(s);
-      }} />
-  );
+  if (!session) return <LoginScreen onLogin={(s) => { setLoading(true); setSession(s); }} />;
 
   // v44: visible when progress saves failed after retries (they also retry on reconnect)
   const saveToast = progressSaveFailures > 0 ? (
@@ -9877,7 +9904,7 @@ function AppInner() {
           return { ...prev, [session.athleteId]: ap };
         });
       }}
-      onLogout={() => { try { localStorage.removeItem("rp_session"); } catch(e) {} setSession(null); }} /></>;
+      onLogout={signOut} /></>;
   }
 
   // filter athletes by coach if sub-coach
@@ -10046,7 +10073,6 @@ function AppInner() {
     onSaveTemplate={saveTemplate}
     onDeleteTemplate={deleteTemplate}
     onUpdateCredentials={setCredentials}
-    onUpdateCoachPassword={() => {}}
     onPlanChange={updatePlan}
     onPublish={publishWeeks}
     unreadComments={(messagesLoaded ? messages.filter(m => m.author === "athlete" && !m.read_by_coach) : unreadComments).filter(m => !session.isAdmin || showOthers || myIdSet.has(m.athlete_id))}
@@ -10066,7 +10092,7 @@ function AppInner() {
     onAddCoach={addCoach}
     onDeleteCoach={deleteCoach}
     onUpdateCoach={updateCoach}
-    onLogout={() => { try { localStorage.removeItem("rp_session"); } catch(e) {} setSession(null); }}
+    onLogout={signOut}
     saved={saved}
   /></>;
 
