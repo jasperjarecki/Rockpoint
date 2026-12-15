@@ -6218,6 +6218,185 @@ function shouldOfferInstall() {
   return true;
 }
 
+// ── EMAIL POP-UP ──────────────────────────────────────────────────────────────
+// Asks a signed-in athlete for their email (and a parent's, optional) once, so
+// the coach has a contact list. Saves to the athlete_contacts table
+// (supabase/athlete_contacts.sql). Safe to ship before that table exists: if
+// the lookup errors, the pop-up simply never shows. Add ?emailform=preview to
+// the URL to see it on any screen without saving anything.
+const EMAIL_SNOOZE_DAYS = 3;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+function emailFormPreview() {
+  try {
+    if (new URLSearchParams(window.location.search).get("emailform") === "preview") {
+      sessionStorage.setItem("rp_emailform_preview", "1");
+      return true;
+    }
+    return sessionStorage.getItem("rp_emailform_preview") === "1";
+  } catch (_) { return false; }
+}
+function EmailPrompt({ athleteId, age = null, onOpenChange }) {
+  const preview = React.useMemo(() => emailFormPreview(), []);
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [parentEmail, setParentEmail] = useState("");
+  // Under 18? Known from the athlete's age when the coach filled it in; otherwise they pick.
+  const knownAge = Number.isFinite(Number(age)) && age !== null && age !== "" ? Number(age) : null;
+  const [minor, setMinor] = useState(knownAge === null ? null : knownAge < 18);
+  const [status, setStatus] = useState(null); // null | "saving" | "error" | "done"
+  const [touched, setTouched] = useState(false);
+  const snoozeKey = `rp_email_snooze_${athleteId || "x"}`;
+
+  useEffect(() => { onOpenChange?.(open); }, [open]);
+  useEffect(() => {
+    let cancelled = false;
+    let timer;
+    const show = () => { timer = setTimeout(() => { if (!cancelled) setOpen(true); }, 1200); };
+    if (preview) { show(); return () => { cancelled = true; clearTimeout(timer); }; }
+    if (!athleteId) return;
+    try {
+      const until = Number(localStorage.getItem(snoozeKey) || 0);
+      if (until && Date.now() < until) return;
+    } catch (_) {}
+    (async () => {
+      try {
+        const { data, error } = await sb.from("athlete_contacts").select("email").eq("athlete_id", athleteId).maybeSingle();
+        if (cancelled || error) return; // table not live yet, or no access: stay hidden
+        if (!data?.email) show();
+      } catch (_) {}
+    })();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [athleteId, preview]);
+
+  if (!open) return null;
+
+  const emailOk = EMAIL_RE.test(email.trim());
+  const minorOk = minor !== null;
+  const parentOk = minor !== true || EMAIL_RE.test(parentEmail.trim());
+  const canSave = emailOk && minorOk && parentOk && status !== "saving";
+
+  const later = () => {
+    if (!preview) { try { localStorage.setItem(snoozeKey, String(Date.now() + EMAIL_SNOOZE_DAYS * 86400000)); } catch (_) {} }
+    setOpen(false);
+  };
+  const save = async (e) => {
+    e?.preventDefault();
+    setTouched(true);
+    if (!canSave) return;
+    if (preview) { setStatus("done"); setTimeout(() => setOpen(false), 1800); return; }
+    setStatus("saving");
+    const { error } = await sb.from("athlete_contacts").upsert({
+      athlete_id: athleteId,
+      email: email.trim().toLowerCase(),
+      parent_email: minor ? parentEmail.trim().toLowerCase() : null,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "athlete_id" });
+    if (error) { setStatus("error"); return; }
+    setStatus("done");
+    setTimeout(() => setOpen(false), 1400);
+  };
+
+  const input = { ...mono, fontWeight: 500, width: "100%", fontSize: 16, padding: "12px 12px", borderRadius: 10, border: `1px solid ${C.border}`, background: C.black, color: C.white, outline: "none", boxSizing: "border-box" };
+  const label = { ...mono, fontSize: 12, color: C.muted, display: "block", marginBottom: 6 };
+
+  return (
+    <div onClick={later} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 9998, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+      <form role="dialog" aria-modal="true" aria-label="Add your email" onClick={(e) => e.stopPropagation()} onSubmit={save} noValidate
+        style={{ width: "100%", maxWidth: 480, background: C.gray, color: C.white, borderRadius: "16px 16px 0 0", padding: "20px 20px calc(20px + env(safe-area-inset-bottom, 0px))", boxShadow: "0 -8px 30px rgba(0,0,0,0.25)", boxSizing: "border-box" }}>
+        {status === "done" ? (
+          <div style={{ textAlign: "center", padding: "18px 0 8px" }}>
+            <div style={{ ...bebas, fontSize: 22 }}>Thanks, you're all set</div>
+            {preview && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.muted, marginTop: 6 }}>Preview only, nothing was saved.</div>}
+          </div>
+        ) : (<>
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 14 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ ...bebas, fontSize: 20, lineHeight: 1.2 }}>What's your email?</div>
+              <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.muted, marginTop: 4 }}>So your coach can send you schedule changes and updates.</div>
+            </div>
+            <button type="button" onClick={later} aria-label="Close" style={{ background: "none", border: "none", color: C.muted, fontSize: 22, lineHeight: 1, cursor: "pointer", padding: 4 }}>×</button>
+          </div>
+          <label style={label} htmlFor="rp-email">Your email</label>
+          <input id="rp-email" type="email" inputMode="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+            value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" style={{ ...input, borderColor: touched && !emailOk ? C.orange : C.border }} />
+          {touched && !emailOk && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.orange, marginTop: 6 }}>Please enter a valid email.</div>}
+          {knownAge === null && (<>
+            <div style={{ ...label, marginTop: 14 }}>Are you under 18?</div>
+            <div style={{ display: "flex", gap: 8 }}>
+              {[["Yes", true], ["No", false]].map(([t, v]) => (
+                <button key={t} type="button" onClick={() => setMinor(v)} aria-pressed={minor === v}
+                  style={{ ...mono, flex: 1, fontSize: 14, padding: "10px", borderRadius: 10, border: `1px solid ${minor === v ? C.orange : (touched && !minorOk ? C.orange : C.border)}`, background: minor === v ? "rgba(224,122,58,0.12)" : "none", color: C.white, cursor: "pointer" }}>{t}</button>
+              ))}
+            </div>
+            {touched && !minorOk && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.orange, marginTop: 6 }}>Please pick one.</div>}
+          </>)}
+          {minor === true && (<>
+            <label style={{ ...label, marginTop: 14 }} htmlFor="rp-parent-email">Parent's email <span style={{ color: C.orange }}>(required if you're under 18)</span></label>
+            <input id="rp-parent-email" type="email" inputMode="email" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} required
+              value={parentEmail} onChange={(e) => setParentEmail(e.target.value)} placeholder="parent@example.com" style={{ ...input, borderColor: touched && !parentOk ? C.orange : C.border }} />
+            {touched && !parentOk && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.orange, marginTop: 6 }}>{parentEmail.trim() ? "Please check this email." : "A parent's email is required if you're under 18."}</div>}
+          </>)}
+          {status === "error" && <div style={{ ...mono, fontWeight: 500, fontSize: 12, color: C.orange, marginTop: 10 }}>Couldn't save. Check your connection and try again.</div>}
+          <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
+            <button type="button" onClick={later} style={{ ...mono, flex: 1, fontSize: 13, padding: "12px", borderRadius: 10, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Later</button>
+            <button type="submit" style={{ ...mono, flex: 2, fontSize: 14, padding: "12px", borderRadius: 10, border: "none", background: C.orange, color: "#fff", cursor: "pointer", opacity: status === "saving" ? 0.7 : 1 }}>{status === "saving" ? "Saving..." : "Save"}</button>
+          </div>
+        </>)}
+      </form>
+    </div>
+  );
+}
+
+// Coach's contact list: who has added an email, and one button to copy them all.
+function EmailListModal({ athletes, onClose }) {
+  const real = athletes.filter(a => ![TEMPLATE_CREATOR_ID, VOLUME_TIERS_PAGE_ID, SIMULATOR_PAGE_ID, ATHLETE_LOGS_PAGE_ID, CALENDAR_PAGE_ID].includes(a.id) && !a.is_dev);
+  const [rows, setRows] = useState(null); // null = loading, "off" = table not live yet
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data, error } = await sb.from("athlete_contacts").select("athlete_id,email,parent_email").in("athlete_id", real.map(a => a.id));
+        if (!cancelled) setRows(error ? "off" : (data || []));
+      } catch (_) { if (!cancelled) setRows("off"); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+  const byId = Array.isArray(rows) ? Object.fromEntries(rows.map(r => [r.athlete_id, r])) : {};
+  const have = real.filter(a => byId[a.id]?.email);
+  const missing = real.filter(a => !byId[a.id]?.email);
+  const all = [...new Set(have.flatMap(a => [byId[a.id].email, byId[a.id].parent_email]).filter(Boolean))];
+  const text = all.join(", ");
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (_) {}
+  };
+  const small = { ...mono, fontWeight: 500, fontSize: 12, color: C.muted };
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 900, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 440, maxHeight: "85vh", overflowY: "auto", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 12, padding: 20, color: C.white, boxSizing: "border-box" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <div style={{ ...bebas, fontSize: 22 }}>Client emails</div>
+          <button onClick={onClose} aria-label="Close" style={{ background: "none", border: "none", color: C.muted, fontSize: 22, cursor: "pointer", lineHeight: 1 }}>✕</button>
+        </div>
+        {rows === null ? <div style={small}>Loading...</div>
+        : rows === "off" ? <div style={{ ...small, lineHeight: 1.6 }}>The email list turns on once the app's security update is live. Athletes will then be asked for their email when they open the app.</div>
+        : (<>
+          <div style={{ ...small, marginBottom: 12 }}>{have.length} of {real.length} athletes have added an email. Parent emails are included.</div>
+          <button onClick={copy} disabled={!all.length} style={{ ...mono, width: "100%", fontSize: 14, padding: "12px", borderRadius: 10, border: "none", background: all.length ? C.orange : C.gray3, color: "#fff", cursor: all.length ? "pointer" : "default", marginBottom: 10 }}>
+            {copied ? "Copied" : `Copy ${all.length} email${all.length === 1 ? "" : "s"}`}
+          </button>
+          {all.length > 0 && <textarea readOnly value={text} onFocus={(e) => e.target.select()} rows={3}
+            style={{ ...mono, fontWeight: 500, width: "100%", fontSize: 12, padding: 10, borderRadius: 8, border: `1px solid ${C.border}`, background: C.black, color: C.white, resize: "vertical", boxSizing: "border-box", marginBottom: 12 }} />}
+          {missing.length > 0 && (<>
+            <div style={{ ...mono, fontSize: 12, color: C.white, marginBottom: 6 }}>Still missing</div>
+            <div style={{ ...small, lineHeight: 1.7 }}>{missing.map(a => a.name).join(", ")}</div>
+          </>)}
+        </>)}
+      </div>
+    </div>
+  );
+}
+
 function ShareGlyph() {
   return (
     <svg width="14" height="16" viewBox="0 0 14 18" style={{ verticalAlign: "-2px", margin: "0 2px" }} aria-label="Share">
@@ -8234,6 +8413,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   const [showCoaches, setShowCoaches] = useState(false);
   // v29: billing reminders — admin only. Map of athlete_id → billing row.
   const [showBilling, setShowBilling] = useState(false);
+  const [showEmails, setShowEmails] = useState(false);
   const [billingMap, setBillingMap] = useState({});
   // v31: athlete_id → last_active date, for inactivity alerts (all coaches)
   const [activityMap, setActivityMap] = useState({});
@@ -8471,6 +8651,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <button onClick={() => { openPasswords(selectedId); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>🔑 Passwords</button>
               {selectedId && <button onClick={() => { openBackups(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>↩ Backup</button>}
               {isAdmin && <button onClick={() => { setShowCoaches(true); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Coaches</button>}
+              <button onClick={() => { setShowEmails(true); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>✉ Emails</button>
               <button onClick={() => { openTemplates(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Templates</button>
               <button onClick={onToggleDark} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>{darkMode ? "☀︎ Light" : "☾ Dark"}</button>
               <button onClick={onLogout} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: "#a05555", cursor: "pointer" }}>Log out</button>
@@ -8504,6 +8685,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                 </div>
               );
             })()}
+            <button onClick={() => setShowEmails(true)} style={btnS(false)} title="Copy client emails">✉ Emails</button>
             <button onClick={openTemplates} style={btnS(false)}>Templates</button>
             {isAdmin && <button onClick={() => setShowLibrary(true)} style={btnS(false)}>📚 Library</button>}
             <div style={{ width: 1, height: 20, background: C.border }} />
@@ -9111,6 +9293,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             style={{ width: "100%", height: 190, background: C.gray2, border: "none", outline: "none", resize: "vertical", padding: "12px 14px", color: C.white, fontSize: 12.5, lineHeight: 1.55, fontFamily: "inherit", boxSizing: "border-box" }} />
         </div>
       )}
+      {showEmails && <EmailListModal athletes={athletes} onClose={() => setShowEmails(false)} />}
       {showBilling && isAdmin && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 800, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={() => setShowBilling(false)}>
           <div style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 12, width: "100%", maxWidth: 520, maxHeight: "80vh", display: "flex", flexDirection: "column", overflow: "hidden" }} onClick={e => e.stopPropagation()}>
@@ -9397,6 +9580,7 @@ function AppInner() {
   const [messages, setMessages] = useState([]);
   const [messagesLoaded, setMessagesLoaded] = useState(false);
   const [msgView, setMsgView] = useState(null); // null = closed, else { athleteId, threadKey, hint }
+  const [emailPromptOpen, setEmailPromptOpen] = useState(false);
   const plansRef = React.useRef({});
   const messagesRef = React.useRef([]); messagesRef.current = messages;
   const msgViewRef = React.useRef(null); msgViewRef.current = msgView;
@@ -9858,7 +10042,7 @@ function AppInner() {
     </div>
   );
 
-  if (!session) return <LoginScreen onLogin={(s) => { setLoading(true); setSession(s); }} />;
+  if (!session) return <>{emailFormPreview() && <EmailPrompt athleteId={null} />}<LoginScreen onLogin={(s) => { setLoading(true); setSession(s); }} /></>;
 
   // v44: visible when progress saves failed after retries (they also retry on reconnect)
   const saveToast = progressSaveFailures > 0 ? (
@@ -9921,7 +10105,7 @@ function AppInner() {
     // setState during render is discouraged); here we just render nothing
     // for the single frame before that effect runs.
     if (!athlete) return null;
-    return <>{saveToast}{messagesPanel}<InstallPrompt hidden={!!msgView} /><AthleteView athlete={athlete} plan={plans[session.athleteId]} progress={progress[session.athleteId] || {}}
+    return <>{saveToast}{messagesPanel}<EmailPrompt athleteId={session.athleteId} age={athlete?.age ?? null} onOpenChange={setEmailPromptOpen} /><InstallPrompt hidden={!!msgView || emailPromptOpen} /><AthleteView athlete={athlete} plan={plans[session.athleteId]} progress={progress[session.athleteId] || {}}
       messages={messagesLoaded ? messages : undefined}
       onOpenMessages={(exId, hint) => openMessages(session.athleteId, exId, hint)}
       onProgressChange={(d, e, ep, cdk) => { dbTouchActivity(session.athleteId); updateProgress(session.athleteId, d, e, ep, cdk); }}
@@ -10102,7 +10286,7 @@ function AppInner() {
   ) : null;
 
   const myIdSet = new Set(athletes.filter(isMine).map(a => a.id));
-  return <>{saveToast}{viewAsLayer}{messagesPanel}<CoachDashboard
+  return <>{saveToast}{viewAsLayer}{messagesPanel}{emailFormPreview() && <EmailPrompt athleteId={null} />}<CoachDashboard
     messages={messagesLoaded ? messages : undefined}
     onOpenMessages={openMessages}
     athletes={visibleAthletes} allAthletes={athletes} plans={plans} progress={progress} credentials={credentials}
