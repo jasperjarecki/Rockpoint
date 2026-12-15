@@ -1030,7 +1030,12 @@ function sessionFromAuth(authSession) {
 async function signInWithName(kind, name, password) {
   const { data: email, error: lookupError } = await sb.rpc("rp_login_email", { p_kind: kind, p_name: name || "" });
   if (lookupError) return { error: "Couldn't connect. Check your connection and try again." };
-  if (!email) return { error: kind === "athlete" ? "Name not found, or no password set. Check your spelling or ask your coach." : "Incorrect name or password." };
+  if (!email) {
+    if (kind !== "athlete") return { error: "Incorrect name or password." };
+    const { data: status } = await sb.rpc("rp_login_athlete_status", { p_name: name || "" });
+    if (status === "no_password") return { error: "No password set. Contact your coach." };
+    return { error: "Name not found. Check your spelling (use your full name)." };
+  }
   const { data, error } = await sb.auth.signInWithPassword({ email, password });
   if (error) {
     const msg = (error.message || "").toLowerCase();

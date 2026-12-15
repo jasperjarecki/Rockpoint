@@ -242,3 +242,12 @@ select rp_private.set_account_password('athlete', c.athlete_id, c.password) from
 select rp_private.set_account_password('coach', c.id, c.password) from public.coaches c;
 select rp_private.set_account_password('admin', 'admin', s.password) from public.coach_settings s
  where s.id = 1 and coalesce(s.password, '') <> '';
+
+-- ── Added Dec 15 (migration rp_auth_1c_login_lookup_tolerant) ───────────────
+-- Name matching ignores case and extra or non-breaking spaces, and the
+-- sign-in screen can tell "name not found" from "no password set".
+create or replace function rp_private.norm_name(p text) returns text
+language sql immutable set search_path = ''
+as $$ select lower(btrim(regexp_replace(coalesce(p, ''), '[\s ]+', ' ', 'g'))) $$;
+-- rp_login_email now compares rp_private.norm_name(name) on both sides.
+-- public.rp_login_athlete_status(name) returns 'ok' | 'no_password' | 'not_found'.
