@@ -8174,7 +8174,7 @@ function LibraryBoard({ isMobile, plans = {}, onClose }) {
   );
 }
 
-function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages, showOthers = false, onToggleOthers, isMine: isMineProp, onSaveMyOverrides }) {
+function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages, showOthers = false, onToggleOthers, isMine: isMineProp, onSaveMyOverrides, onViewAsAthlete }) {
   const [selectedId, setSelectedId] = useState(null);
   const [mode, setMode] = useState("coach");
   const [sharedWeekIdx, setSharedWeekIdx] = useState(0);
@@ -8444,6 +8444,9 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               {selected && athletes.some(a => a.id === selected.id) && (
                 <button onClick={() => { setMobileMenuOpen(false); openPasswords(selected.id); }} title={`${selected.name}'s password`} style={btnS(false)}>🔑</button>
               )}
+              {isAdmin && onViewAsAthlete && selected && (
+                <button onClick={() => { setMobileMenuOpen(false); onViewAsAthlete(selected.id); }} title={`See the app as ${selected.name} sees it`} style={btnS(false)}>👁</button>
+              )}
               {selected && selected.id !== TEMPLATE_CREATOR_ID && athletes.some(a => a.id === selected.id) && (
                 <button onClick={() => { setMobileMenuOpen(false); setSeasonFor(selected.id); }} title={`${selected.name}'s season`} style={btnS(false)}>🗓</button>
               )}
@@ -8502,6 +8505,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <button onClick={() => setMode("coach")} style={btnS(mode==="coach")}>Coach</button>
             <button onClick={() => setMode("athlete")} style={btnS(mode==="athlete")}>Athlete</button>
             {SHOW_RECOVERY_TOOLS && selectedId === "bzmmql6" && <button onClick={() => setMode("fatigue")} style={btnS(mode==="fatigue")}>Volume</button>}
+            {isAdmin && onViewAsAthlete && selected && <button onClick={() => onViewAsAthlete(selected.id)} title={`See the app as ${selected.name} sees it`} style={btnS(false)}>👁 View as {(selected.name || "").split(" ")[0]}</button>}
             <div style={{ width: 1, height: 20, background: C.border }} />
             <button onClick={onToggleDark} style={{ ...mono, fontSize: 10, padding: "6px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }} title="Toggle dark mode">{darkMode ? "☀︎" : "☾"}</button>
             <button onClick={onLogout} style={{ ...mono, fontSize: 10, padding: "6px 8px", borderRadius: 4, border: `1px solid ${C.border}`, background: "none", color: C.muted, cursor: "pointer" }}>↩</button>
@@ -9354,7 +9358,11 @@ function AppInner() {
     });
     return () => { cancelled = true; sub?.subscription?.unsubscribe(); };
   }, []);
+  // Admin only: open any athlete's full app view without their password.
+  // The access rules let the admin account read every athlete's data.
+  const [viewAsId, setViewAsId] = useState(null);
   const signOut = useCallback(() => {
+    setViewAsId(null);
     setSession(null);
     sb.auth.signOut().catch(() => {});
   }, []);
@@ -9869,6 +9877,31 @@ function AppInner() {
   ) : null;
   const openMessages = (athleteId, exerciseId, hint) => setMsgView({ athleteId: athleteId || null, threadKey: exerciseId || null, hint: hint || null });
 
+  const viewAsAthlete = session.isAdmin && viewAsId ? athletes.find(a => a.id === viewAsId) : null;
+  // Drawn over the coach view (which stays mounted, so going back keeps
+  // the athlete you had open). The athlete view's own log-out button also
+  // just closes this. Read receipts aren't marked (previewMode).
+  const viewAsLayer = viewAsAthlete ? (() => {
+    const vid = viewAsAthlete.id;
+    return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 900, overflowY: "auto", WebkitOverflowScrolling: "touch", background: C.black }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 14px", paddingTop: "calc(8px + env(safe-area-inset-top, 0px))", background: C.orange, color: "#fff", ...mono, fontSize: 12 }}>
+        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Viewing as {viewAsAthlete.name}</span>
+        <button onClick={() => setViewAsId(null)} style={{ ...mono, fontSize: 11, padding: "6px 12px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.7)", background: "none", color: "#fff", cursor: "pointer", whiteSpace: "nowrap" }}>Back to coach view</button>
+      </div>
+      <AthleteView key={vid} previewMode athlete={viewAsAthlete} plan={plans[vid]} progress={progress[vid] || {}}
+      messages={messagesLoaded ? messages : undefined}
+      onOpenMessages={(exId, hint) => openMessages(vid, exId, hint)}
+      onProgressChange={(d, e, ep, cdk) => updateProgress(vid, d, e, ep, cdk)}
+      darkMode={darkMode} onToggleDark={() => { const n = !darkMode; setDarkMode(n); try { localStorage.setItem("rp_dark", n?"1":"0"); } catch(_) {} }}
+      onOverflowChange={(ov) => updateOverflow(vid, ov)}
+      onEditExercise={(d, ex) => editExercise(vid, d, ex)}
+      unreadReplies={[]}
+      onReplySeen={() => {}}
+      onLogout={() => setViewAsId(null)} />
+    </div>);
+  })() : null;
+
   if (session.role === "athlete") {
     const athlete = athletes.find(a => a.id === session.athleteId);
     // Guard: if athletes haven't loaded yet, show loading screen
@@ -10064,7 +10097,7 @@ function AppInner() {
   ) : null;
 
   const myIdSet = new Set(athletes.filter(isMine).map(a => a.id));
-  return <>{saveToast}{messagesPanel}<CoachDashboard
+  return <>{saveToast}{viewAsLayer}{messagesPanel}<CoachDashboard
     messages={messagesLoaded ? messages : undefined}
     onOpenMessages={openMessages}
     athletes={visibleAthletes} allAthletes={athletes} plans={plans} progress={progress} credentials={credentials}
@@ -10077,6 +10110,7 @@ function AppInner() {
     onPublish={publishWeeks}
     unreadComments={(messagesLoaded ? messages.filter(m => m.author === "athlete" && !m.read_by_coach) : unreadComments).filter(m => !session.isAdmin || showOthers || myIdSet.has(m.athlete_id))}
     showOthers={showOthers} onToggleOthers={toggleShowOthers} isMine={isMine} onSaveMyOverrides={saveMyOverrides}
+    onViewAsAthlete={session.isAdmin ? (id) => { setMsgView(null); setViewAsId(id); } : undefined}
     onOpenInbox={(athleteId) => openMessages(athleteId || null) /* v49: the inbox is now Messages */}
     onProgressChange={updateProgress}
     onResetProgress={async (id) => {

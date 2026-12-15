@@ -122,8 +122,8 @@ create policy rp_all on {S}.templates for all to authenticated
 
 -- coach notes (incl. season phases): admin all, a coach their own keys
 create policy rp_all on {S}.coach_notes for all to authenticated
-  using (public.rp_role() = 'admin' or (public.rp_role() = 'coach' and coach_id in (public.rp_coach_id(), public.rp_coach_id() || ':season-phases')))
-  with check (public.rp_role() = 'admin' or (public.rp_role() = 'coach' and coach_id in (public.rp_coach_id(), public.rp_coach_id() || ':season-phases')));
+  using (public.rp_role() = 'admin' or (public.rp_role() = 'coach' and split_part(coach_id, ':', 1) = public.rp_coach_id()))
+  with check (public.rp_role() = 'admin' or (public.rp_role() = 'coach' and split_part(coach_id, ':', 1) = public.rp_coach_id()));
 
 -- exercise library: everyone signed in reads, coaches change
 create policy rp_select on {S}.library_categories for select to authenticated using (public.rp_role() <> '');
