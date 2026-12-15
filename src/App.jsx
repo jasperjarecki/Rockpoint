@@ -351,8 +351,6 @@ function groupMessages(messages) {
   });
   return out;
 }
-// Needs a coach reply: the athlete spoke last and the coach hasn't marked it done.
-const needsReply = (list) => { const last = list[list.length - 1]; return !!last && last.author === "athlete" && !last.done; };
 const unreadFor = (list, role) => list.filter(m => role === "coach" ? (m.author === "athlete" && !m.read_by_coach) : (m.author === "coach" && !m.read_by_athlete));
 function threadLabel(plan, list, hint) {
   const withLoc = [...list].reverse().find(m => m.plan_week != null) || (hint && hint.week != null ? { plan_week: hint.week, plan_day: hint.day } : null);
@@ -432,7 +430,6 @@ function MessageComposer({ onSend, placeholder, mobile }) {
 // parts of the app (cards, banners, roster) can deep-link into it.
 function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView, onClose, onSend, onMarkRead, onMarkDone }) {
   const grouped = React.useMemo(() => groupMessages(messages), [messages]);
-  const [filter, setFilter] = useState("all");
   const scrollRef = React.useRef(null);
   const { athleteId, threadKey } = view;
   // v51: standard chat by default; exercise comments are an opt-in layer.
@@ -451,7 +448,6 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
   const allMsgs = athleteId ? sortMsgs([...data.general, ...Object.values(data.threads).flat()]) : [];
   const shownMsgs = exOn ? allMsgs : data.general;
   const exUnread = athleteId ? unreadFor(Object.values(data.threads).flat(), role).length : 0;
-  const exWaiting = role === "coach" && athleteId ? Object.values(data.threads).filter(needsReply).length : 0;
   const unreadIds = unreadFor(shownMsgs, role).map(m => m.id).join(",");
   useEffect(() => {
     if (!athleteId || !unreadIds) return;
@@ -480,7 +476,6 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
   if (athleteId) {
     title = role === "coach" ? (athlete?.name || "Athlete") : "Messages with Coach";
     if (role === "coach") back = () => setView({ athleteId: null, threadKey: null });
-    if (role === "coach" && needsReply(data.general)) right = <button type="button" onClick={() => onMarkDone(athleteId, "general", true)} style={{ ...mono, fontSize: 10, padding: "6px 10px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap" }}>✓ Mark done</button>;
   }
 
   // ── body ──
@@ -492,24 +487,17 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
       const lists = [g.general, ...Object.values(g.threads)];
       const all = lists.flat();
       const last = all.reduce((x, m) => (!x || String(msgTime(m)) > String(msgTime(x)) ? m : x), null);
-      return { a, last, unread: unreadFor(all, "coach").length, waiting: lists.filter(needsReply).length };
-    }).filter(r => filter === "all" || r.waiting > 0)
-      .sort((x, y) => (y.last ? String(msgTime(y.last)) : "").localeCompare(x.last ? String(msgTime(x.last)) : "") || x.a.name.localeCompare(y.a.name));
+      return { a, last, unread: unreadFor(all, "coach").length };
+    }).sort((x, y) => (y.last ? String(msgTime(y.last)) : "").localeCompare(x.last ? String(msgTime(x.last)) : "") || x.a.name.localeCompare(y.a.name));
     body = (
       <div style={{ padding: "10px 12px" }}>
-        <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
-          {[["all", "All"], ["waiting", "Needs reply"]].map(([k, l]) => (
-            <button key={k} type="button" onClick={() => setFilter(k)} style={{ ...mono, fontSize: 11, padding: "6px 12px", borderRadius: 16, cursor: "pointer", border: `1px solid ${filter === k ? C.orange : C.border}`, background: filter === k ? "rgba(61,158,122,0.12)" : "none", color: filter === k ? C.orange : C.muted }}>{l}</button>
-          ))}
-        </div>
-        {rows.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>Nothing needs a reply 🎉</div>}
-        {rows.map(({ a, last, unread, waiting }) => (
+        {rows.length === 0 && <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 30 }}>No athletes yet</div>}
+        {rows.map(({ a, last, unread }) => (
           <button key={a.id} type="button" onClick={() => setView({ athleteId: a.id, threadKey: null })}
             style={{ width: "100%", textAlign: "left", display: "flex", gap: 10, alignItems: "center", padding: "11px 12px", marginBottom: 6, borderRadius: 10, cursor: "pointer", border: `1px solid ${unread ? C.orange : C.border}`, background: C.gray2, touchAction: "manipulation" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ fontSize: 14, fontWeight: 600, color: C.white }}>{a.name}</span>
-                {waiting > 0 && <span style={{ ...mono, fontSize: 9, padding: "1px 6px", borderRadius: 4, background: "#b07d2b", color: "#fff" }}>Needs reply{waiting > 1 ? ` · ${waiting}` : ""}</span>}
               </div>
               <div style={{ fontSize: 12, color: C.muted, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {last ? `${last.author === "coach" ? "You: " : ""}${last.body}` : "No messages yet"}
@@ -525,7 +513,6 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
     );
   } else {
     const lastMineId = [...shownMsgs].reverse().find(m => isMine(m) && m.kind !== "note")?.id;
-    const smallBtn = { ...mono, fontSize: 10, padding: "3px 8px", borderRadius: 6, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer", whiteSpace: "nowrap", touchAction: "manipulation" };
     const rows = [];
     const gap = (a, b) => Math.abs(new Date(msgTime(b)) - new Date(msgTime(a))) / 60000;
     // A "run" = consecutive messages from one author about the same thing, <10 min apart, same day.
@@ -548,14 +535,12 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
       if (key && tagStart(prev, m)) {
         const thread = data.threads[key] || [];
         const lbl = threadLabel(plan, thread, null);
-        const waiting = role === "coach" && latestTagIdx[key] === i && needsReply(thread);
         tag = (
           <div style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "82%", marginBottom: 3, flexDirection: isMine(m) ? "row-reverse" : "row" }}>
             <button type="button" onClick={() => setView({ athleteId, threadKey: key })} title="Reply about this exercise"
               style={{ ...mono, fontSize: 10, color: C.purple, background: "none", border: "none", padding: 0, cursor: "pointer", textAlign: isMine(m) ? "right" : "left", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
               💬 {lbl.name}{lbl.where ? ` · ${lbl.where}` : ""}
             </button>
-            {waiting && <button type="button" onClick={() => onMarkDone(athleteId, key, true)} style={smallBtn}>✓ Done</button>}
           </div>
         );
       }
@@ -611,7 +596,7 @@ function MessagesPanel({ role, mobile, athletes, plans, messages, view, setView,
                 <button key={l} type="button" onClick={() => { setShowExSaved(v); if (!v && threadKey) setView({ athleteId, threadKey: null }); }}
                   style={{ ...mono, fontSize: 11, padding: "5px 12px", borderRadius: 16, cursor: "pointer", border: `1px solid ${on ? C.orange : C.border}`, background: on ? "rgba(61,158,122,0.12)" : "none", color: on ? C.orange : C.muted, display: "flex", alignItems: "center", gap: 6, touchAction: "manipulation" }}>
                   {l}
-                  {v && !exOn && (exUnread > 0 || exWaiting > 0) && <span style={{ ...mono, fontSize: 9, minWidth: 16, height: 16, borderRadius: 8, background: exWaiting ? "#b07d2b" : C.orange, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", boxSizing: "border-box" }}>{exUnread || exWaiting}</span>}
+                  {v && !exOn && exUnread > 0 && <span style={{ ...mono, fontSize: 9, minWidth: 16, height: 16, borderRadius: 8, background: C.orange, color: "#fff", display: "flex", alignItems: "center", justifyContent: "center", padding: "0 4px", boxSizing: "border-box" }}>{exUnread}</span>}
                 </button>
               );
             })}
