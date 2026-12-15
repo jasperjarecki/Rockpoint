@@ -6690,11 +6690,31 @@ const DEFAULT_CALENDAR_MARKERS = [
   { id: "gabe-sampliner-start", date: "2026-12-08", text: "Gabe Sampliner: base plan starts (plan due)" },
 ];
 const calendarMarkersKey = k => `${k}:calendar-markers`;
-// v49: an admin's own athletes are coach_id "admin" or unassigned (e.g. Patrick Daly).
-const isAdminOwnAthlete = a => !a.coach_id || a.coach_id === "admin";
-function calendarAthletesFor(athletes, isAdmin, showOthers = false) {
+// v50: which athletes count as the admin's own. Default: coach_id "admin".
+// The admin can tick athletes in or out ("Choose my athletes"); those choices
+// are kept as overrides in coach_notes "<coachKey>:my-athletes" =
+// {add:[ids], remove:[ids]}, so coach assignments never change.
+const isAdminOwnAthlete = a => a.coach_id === "admin";
+const myAthletesKey = k => `${k}:my-athletes`;
+function makeIsMine(ov) {
+  const add = new Set(ov?.add || []), remove = new Set(ov?.remove || []);
+  return a => add.has(a.id) || (!remove.has(a.id) && isAdminOwnAthlete(a));
+}
+async function dbGetMyAthletes(coachKey) {
+  const { data, error } = await sb.from('coach_notes').select('body').eq('coach_id', myAthletesKey(coachKey)).maybeSingle();
+  if (error) throw error;
+  try {
+    const v = JSON.parse(data?.body || "{}");
+    return { add: Array.isArray(v.add) ? v.add : [], remove: Array.isArray(v.remove) ? v.remove : [] };
+  } catch (e) { return { add: [], remove: [] }; }
+}
+async function dbSaveMyAthletes(coachKey, ov) {
+  const { error } = await sb.from('coach_notes').upsert({ coach_id: myAthletesKey(coachKey), body: JSON.stringify(ov) });
+  if (error) throw error;
+}
+function calendarAthletesFor(athletes, isAdmin, showOthers = false, isMine = isAdminOwnAthlete) {
   if (!isAdmin) return athletes;
-  return athletes.filter(a => (showOthers || isAdminOwnAthlete(a)) && !CALENDAR_HIDDEN_IDS.has(a.id));
+  return athletes.filter(a => (showOthers || isMine(a)) && !CALENDAR_HIDDEN_IDS.has(a.id));
 }
 const CALENDAR_END_DEFAULTS = { "6dhmy18": "2026-12-13" }; // Amelia Bowman
 function planWeekStarts(plan) {
@@ -8123,7 +8143,7 @@ function LibraryBoard({ isMobile, plans = {}, onClose }) {
   );
 }
 
-function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onUpdateCoachPassword, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages }) {
+function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onUpdateCoachPassword, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages, showOthers = false, onToggleOthers, isMine: isMineProp, onSaveMyOverrides }) {
   const [selectedId, setSelectedId] = useState(null);
   const [mode, setMode] = useState("coach");
   const [sharedWeekIdx, setSharedWeekIdx] = useState(0);
@@ -8237,24 +8257,47 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   // Remembered per device.
   const [namesOnly, setNamesOnly] = useState(() => { try { return localStorage.getItem("rp_names_only") === "1"; } catch (_) { return false; } });
   const toggleNamesOnly = () => setNamesOnly(v => { const n = !v; try { localStorage.setItem("rp_names_only", n ? "1" : "0"); } catch (_) {} return n; });
-  // v49: admin sees only their own athletes (list, calendar, season) unless
-  // "Other coaches" is switched on. Remembered per device; off by default.
-  const [showOthers, setShowOthers] = useState(() => { try { return localStorage.getItem("rp_show_other_coaches") === "1"; } catch (_) { return false; } });
-  const otherAthletes = isAdmin ? athletes.filter(a => !isAdminOwnAthlete(a)) : [];
+  // v49/v50: admin sees only the athletes that count as theirs (list, calendar,
+  // season, billing, passwords; Messages filters in App) unless "Other coaches'
+  // athletes" is on. The switch lives in App, remembered per device.
+  const isMine = isMineProp || isAdminOwnAthlete;
+  const otherAthletes = isAdmin ? athletes.filter(a => !isMine(a)) : [];
   const otherCount = otherAthletes.length;
   const othersOn = isAdmin && showOthers;
   const toggleShowOthers = () => {
     const n = !showOthers;
-    setShowOthers(n);
-    try { localStorage.setItem("rp_show_other_coaches", n ? "1" : "0"); } catch (_) {}
+    if (onToggleOthers) onToggleOthers();
     // Hiding others while one of theirs is open: go back to the list.
     if (!n && selectedId && otherAthletes.some(a => a.id === selectedId)) setSelectedId(null);
   };
   const coachNameFor = id => (coaches || []).find(c => c.id === id)?.name || "Another coach";
-  // Own athletes first (original order), then each other coach's group.
+  const groupLabelFor = a => a.coach_id === "admin" ? "Assigned to you, not ticked" : !a.coach_id ? "No coach" : `${coachNameFor(a.coach_id)}'s athletes`;
+  // Own athletes first (original order), then each other group.
   const rosterAthletes = !isAdmin ? athletes : othersOn
-    ? [...athletes.filter(isAdminOwnAthlete), ...[...otherAthletes].sort((x, y) => coachNameFor(x.coach_id).localeCompare(coachNameFor(y.coach_id)) || String(x.coach_id).localeCompare(String(y.coach_id)))]
-    : athletes.filter(isAdminOwnAthlete);
+    ? [...athletes.filter(isMine), ...[...otherAthletes].sort((x, y) => groupLabelFor(x).localeCompare(groupLabelFor(y)))]
+    : athletes.filter(isMine);
+  // v50: "Choose my athletes" sheet (admin). Draft = set of ticked ids.
+  const [mineDraft, setMineDraft] = useState(null);
+  const [mineSaving, setMineSaving] = useState(false);
+  const [mineError, setMineError] = useState("");
+  const openChooseMine = () => { setMineError(""); setMineDraft(new Set(athletes.filter(isMine).map(a => a.id))); };
+  const saveChooseMine = async () => {
+    const add = [], remove = [];
+    athletes.forEach(a => {
+      const ticked = mineDraft.has(a.id), byAssignment = isAdminOwnAthlete(a);
+      if (ticked && !byAssignment) add.push(a.id);
+      if (!ticked && byAssignment) remove.push(a.id);
+    });
+    setMineSaving(true); setMineError("");
+    try {
+      await onSaveMyOverrides({ add, remove });
+      if (selectedId && !showOthers && athletes.some(a => a.id === selectedId) && !mineDraft.has(selectedId)) setSelectedId(null);
+      setMineDraft(null);
+    } catch (e) {
+      setMineError("Couldn't save. Check your connection and try again.");
+    }
+    setMineSaving(false);
+  };
 
   const selected = selectedId === TEMPLATE_CREATOR_ID
     ? { id: TEMPLATE_CREATOR_ID, name: "Template Creator", type: "Adult Recreational", level: "" }
@@ -8418,7 +8461,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             {selectedId && selectedId !== TEMPLATE_CREATOR_ID && selectedId !== VOLUME_TIERS_PAGE_ID && selectedId !== SIMULATOR_PAGE_ID && selectedId !== ATHLETE_LOGS_PAGE_ID && selectedId !== CALENDAR_PAGE_ID && <button onClick={openArchiveList} style={btnS(false)} title="View archives">🗂 Archives</button>}
             {isAdmin && <button onClick={() => setShowCoaches(true)} style={btnS(false)}>Coaches</button>}
             {isAdmin && (() => {
-              const realAthletes = athletes.filter(a => ![TEMPLATE_CREATOR_ID, VOLUME_TIERS_PAGE_ID, SIMULATOR_PAGE_ID, ATHLETE_LOGS_PAGE_ID].includes(a.id));
+              const realAthletes = rosterAthletes.filter(a => ![TEMPLATE_CREATOR_ID, VOLUME_TIERS_PAGE_ID, SIMULATOR_PAGE_ID, ATHLETE_LOGS_PAGE_ID].includes(a.id));
               const dueCount = realAthletes.filter(a => billingInfo(billingMap[a.id]?.bill_day, billingMap[a.id]?.last_marked).state === 'due').length;
               return (
                 <div style={{ position: "relative", display: "inline-block" }}>
@@ -8455,11 +8498,16 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <button onClick={() => setSidebarOpen(o => !o)} style={{ background: "none", border: `1px solid ${C.border}`, color: C.muted, width: 22, height: 22, borderRadius: 4, cursor: "pointer", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>{sidebarOpen ? "«" : "»"}</button>
             </div>
           </div>
-          {sidebarOpen && isAdmin && otherCount > 0 && (
-            <label title="Show athletes who belong to other coaches" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: isMobile ? "10px 12px" : "7px 10px", borderBottom: `1px solid ${C.border}`, cursor: "pointer", minWidth: 200, ...mono, fontSize: isMobile ? 12 : 10, letterSpacing: 0.5, color: showOthers ? C.orange : C.muted }}>
-              <span>Other coaches' athletes ({otherCount})</span>
-              <input type="checkbox" checked={showOthers} onChange={toggleShowOthers} style={{ width: isMobile ? 20 : 14, height: isMobile ? 20 : 14, margin: 0, accentColor: C.orange }} />
-            </label>
+          {sidebarOpen && isAdmin && (
+            <div style={{ borderBottom: `1px solid ${C.border}`, minWidth: 200 }}>
+              {otherCount > 0 && (
+                <label title="Show athletes who don't count as yours" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: isMobile ? "10px 12px 4px" : "7px 10px 3px", cursor: "pointer", ...mono, fontSize: isMobile ? 12 : 10, letterSpacing: 0.5, color: showOthers ? C.orange : C.muted }}>
+                  <span>Other coaches' athletes ({otherCount})</span>
+                  <input type="checkbox" checked={showOthers} onChange={toggleShowOthers} style={{ width: isMobile ? 20 : 14, height: isMobile ? 20 : 14, margin: 0, accentColor: C.orange }} />
+                </label>
+              )}
+              <button onClick={openChooseMine} style={{ ...mono, display: "block", background: "none", border: "none", color: C.muted, textDecoration: "underline", cursor: "pointer", fontSize: isMobile ? 12 : 10, letterSpacing: 0.5, padding: isMobile ? "4px 12px 10px" : "3px 10px 7px" }}>Choose my athletes</button>
+            </div>
           )}
           {sidebarOpen && (
             <div style={{ flex: 1, overflowY: "auto", padding: 8 }}>
@@ -8502,8 +8550,8 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <div style={{ borderBottom: `1px solid ${C.border}`, marginBottom: 6 }} />
               {rosterAthletes.map((a, i) => (
                 <React.Fragment key={a.id}>
-                {othersOn && !isAdminOwnAthlete(a) && (i === 0 || rosterAthletes[i - 1].coach_id !== a.coach_id) && (
-                  <div style={{ ...mono, fontSize: 9, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, padding: "10px 4px 4px", marginTop: 4, borderTop: `1px solid ${C.border}` }}>{coachNameFor(a.coach_id)}'s athletes</div>
+                {othersOn && !isMine(a) && (i === 0 || isMine(rosterAthletes[i - 1]) || groupLabelFor(rosterAthletes[i - 1]) !== groupLabelFor(a)) && (
+                  <div style={{ ...mono, fontSize: 9, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, padding: "10px 4px 4px", marginTop: 4, borderTop: `1px solid ${C.border}` }}>{groupLabelFor(a)}</div>
                 )}
                 <div style={{ position: "relative", marginBottom: 2 }}
                   onMouseEnter={e => { const b=e.currentTarget.querySelector(".athlete-actions"); if(b) b.style.opacity="1"; }}
@@ -8597,7 +8645,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           ) : selectedId === SIMULATOR_PAGE_ID ? (
             <SimulatorPage />
           ) : selectedId === CALENDAR_PAGE_ID ? (
-            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin, othersOn)} showOthers={showOthers} onToggleOthers={isAdmin ? toggleShowOthers : undefined} otherCount={otherCount} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} seasons={seasons} onEditSeason={setSeasonFor} />
+            <CoachCalendarPage athletes={calendarAthletesFor(athletes, isAdmin, othersOn, isMine)} showOthers={showOthers} onToggleOthers={isAdmin ? toggleShowOthers : undefined} otherCount={otherCount} plans={plans} onOpenAthlete={(id) => { setMode("coach"); setSelectedId(id); }} onPlanChange={(id, p) => { pushHistory(id, plans[id]); onPlanChange(id, p); }} coachKey={coachNoteKey} seasons={seasons} onEditSeason={setSeasonFor} />
           ) : selectedId === ATHLETE_LOGS_PAGE_ID ? (
             <AthleteLogsPage athletes={athletes} getVolumeMultiplier={getVolumeMultiplier} />
           ) : mode === "coach" ? (
@@ -9039,7 +9087,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <button onClick={() => setShowBilling(false)} style={{ background: "none", border: "none", color: C.muted, fontSize: 22, cursor: "pointer", lineHeight: 1 }}>✕</button>
             </div>
             <div style={{ overflowY: "auto", flex: 1, padding: "16px 24px" }}>
-              {athletes.filter(a => ![TEMPLATE_CREATOR_ID, VOLUME_TIERS_PAGE_ID, SIMULATOR_PAGE_ID, ATHLETE_LOGS_PAGE_ID].includes(a.id)).map(a => {
+              {rosterAthletes.filter(a => ![TEMPLATE_CREATOR_ID, VOLUME_TIERS_PAGE_ID, SIMULATOR_PAGE_ID, ATHLETE_LOGS_PAGE_ID].includes(a.id)).map(a => {
                 const b = billingMap[a.id] || {};
                 const info = billingInfo(b.bill_day, b.last_marked);
                 const fmt = d => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
@@ -9077,6 +9125,41 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
           </div>
         </div>
       )}
+      {mineDraft && isAdmin && (() => {
+        const groups = {};
+        athletes.forEach(a => { const g = a.coach_id === "admin" ? "Assigned to you" : !a.coach_id ? "No coach" : `${coachNameFor(a.coach_id)}'s athletes`; (groups[g] = groups[g] || []).push(a); });
+        const order = Object.keys(groups).sort((x, y) => (x === "Assigned to you" ? -1 : y === "Assigned to you" ? 1 : x.localeCompare(y)));
+        const toggle = id => setMineDraft(d => { const n = new Set(d); n.has(id) ? n.delete(id) : n.add(id); return n; });
+        return (
+          <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 900, display: "flex", alignItems: isMobile ? "flex-end" : "center", justifyContent: "center", padding: isMobile ? 0 : 20 }}
+            onClick={() => { if (!mineSaving) setMineDraft(null); }}>
+            <div onClick={e => e.stopPropagation()} style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: isMobile ? "14px 14px 0 0" : 12, width: "100%", maxWidth: isMobile ? "none" : 440, maxHeight: isMobile ? "92dvh" : "80vh", display: "flex", flexDirection: "column" }}>
+              <div style={{ padding: "18px 20px 12px", borderBottom: `1px solid ${C.border}` }}>
+                <div style={{ ...bebas, fontSize: 22, color: C.white }}>My athletes</div>
+                <div style={{ ...mono, fontSize: 11, color: C.muted, marginTop: 4, lineHeight: 1.5 }}>Ticked athletes show in your list, calendar, Messages, Billing and Passwords. The rest show only with "Other coaches' athletes" on. Nobody's coach changes.</div>
+              </div>
+              <div style={{ flex: 1, overflowY: "auto", padding: "8px 20px" }}>
+                {order.map(g => (
+                  <div key={g} style={{ marginBottom: 10 }}>
+                    <div style={{ ...mono, fontSize: 9, textTransform: "uppercase", letterSpacing: 1.5, color: C.muted, padding: "8px 0 4px" }}>{g}</div>
+                    {groups[g].map(a => (
+                      <label key={a.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: isMobile ? "10px 2px" : "6px 2px", cursor: "pointer", fontSize: 14, color: mineDraft.has(a.id) ? C.white : C.muted }}>
+                        <input type="checkbox" checked={mineDraft.has(a.id)} onChange={() => toggle(a.id)} style={{ width: 18, height: 18, margin: 0, accentColor: C.orange }} />
+                        {a.name}
+                      </label>
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div style={{ padding: "12px 20px", borderTop: `1px solid ${C.border}`, display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}>
+                {mineError && <span style={{ ...mono, fontSize: 11, color: "#c0392b", marginRight: "auto" }}>{mineError}</span>}
+                <button onClick={() => setMineDraft(null)} disabled={mineSaving} style={btnS(false)}>Cancel</button>
+                <button onClick={saveChooseMine} disabled={mineSaving} style={{ ...btnS(true), background: C.orange, color: "#fff", border: "none" }}>{mineSaving ? "Saving…" : `Save (${mineDraft.size})`}</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {showCoaches && isAdmin && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 400, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
           <div style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 10, width: 480, maxWidth: "100%", maxHeight: "85vh", overflow: "auto", padding: 28 }}>
@@ -9152,7 +9235,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
         const noAuto = { autoCapitalize: "none", autoCorrect: "off", spellCheck: false, autoComplete: "off" };
         const q = pwFilter.trim().toLowerCase();
         const focusA = pwFocusId ? athletes.find(a => a.id === pwFocusId) : null;
-        const rest = athletes.filter(a => a.id !== pwFocusId && (!q || (a.name || "").toLowerCase().includes(q)));
+        const rest = rosterAthletes.filter(a => a.id !== pwFocusId && (!q || (a.name || "").toLowerCase().includes(q)));
         const row = (a, highlight) => (
           <div key={a.id} style={{ display: "flex", flexDirection: isMobile ? "column" : "row", alignItems: isMobile ? "stretch" : "center", gap: isMobile ? 6 : 10, marginBottom: isMobile ? 14 : 10, ...(highlight ? { padding: 12, borderRadius: 8, border: `1px solid ${C.orange}`, background: "rgba(61,158,122,0.06)" } : {}) }}>
             <div style={{ flex: isMobile ? "none" : 1, fontSize: isMobile ? 14 : 13, fontWeight: 500, color: C.white, minWidth: 100 }}>
@@ -9242,6 +9325,18 @@ function AppInner() {
   // Keep ref in sync so useCallback can read role without depending on session
   sessionRoleRef.current = session?.role || null;
   const [unreadComments, setUnreadComments] = useState([]);
+  // v50: admin roster filter, shared by the coach view and Messages.
+  const [showOthers, setShowOthers] = useState(() => { try { return localStorage.getItem("rp_show_other_coaches") === "1"; } catch (_) { return false; } });
+  const toggleShowOthers = () => setShowOthers(v => { const n = !v; try { localStorage.setItem("rp_show_other_coaches", n ? "1" : "0"); } catch (_) {} return n; });
+  const [myOverrides, setMyOverrides] = useState({ add: [], remove: [] });
+  useEffect(() => {
+    if (!session?.isAdmin) return;
+    let alive = true;
+    dbGetMyAthletes("admin").then(v => { if (alive) setMyOverrides(v); }).catch(() => {});
+    return () => { alive = false; };
+  }, [session?.isAdmin]);
+  const saveMyOverrides = async ov => { await dbSaveMyAthletes("admin", ov); setMyOverrides(ov); };
+  const isMine = React.useMemo(() => makeIsMine(myOverrides), [myOverrides]);
   const [athleteComments, setAthleteComments] = useState({});
   const [athleteUnreadReplies, setAthleteUnreadReplies] = useState([]); // coach replies the athlete hasn't seen
   const [showInbox, setShowInbox] = useState(false);
@@ -9736,7 +9831,9 @@ function AppInner() {
   // v49: Messages panel (both roles)
   const msgAthletes = session.role === "athlete"
     ? athletes.filter(a => a.id === session.athleteId)
-    : (session.isAdmin ? athletes : athletes.filter(a => a.coach_id === session.coachId));
+    : (session.isAdmin
+      ? (showOthers ? athletes : athletes.filter(a => isMine(a) || a.id === msgView?.athleteId))
+      : athletes.filter(a => a.coach_id === session.coachId));
   const messagesPanel = msgView ? (
     <MessagesPanel role={session.role === "athlete" ? "athlete" : "coach"} mobile={inboxMobile}
       athletes={msgAthletes} plans={plans} messages={messages}
@@ -9939,6 +10036,7 @@ function AppInner() {
     </div>
   ) : null;
 
+  const myIdSet = new Set(athletes.filter(isMine).map(a => a.id));
   return <>{saveToast}{messagesPanel}<CoachDashboard
     messages={messagesLoaded ? messages : undefined}
     onOpenMessages={openMessages}
@@ -9951,7 +10049,8 @@ function AppInner() {
     onUpdateCoachPassword={() => {}}
     onPlanChange={updatePlan}
     onPublish={publishWeeks}
-    unreadComments={messagesLoaded ? messages.filter(m => m.author === "athlete" && !m.read_by_coach) : unreadComments}
+    unreadComments={(messagesLoaded ? messages.filter(m => m.author === "athlete" && !m.read_by_coach) : unreadComments).filter(m => !session.isAdmin || showOthers || myIdSet.has(m.athlete_id))}
+    showOthers={showOthers} onToggleOthers={toggleShowOthers} isMine={isMine} onSaveMyOverrides={saveMyOverrides}
     onOpenInbox={(athleteId) => openMessages(athleteId || null) /* v49: the inbox is now Messages */}
     onProgressChange={updateProgress}
     onResetProgress={async (id) => {
