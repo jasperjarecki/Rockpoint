@@ -234,6 +234,51 @@ function OverviewNewToggle({ plan, athleteProgress, onPatch, name }) {
   );
 }
 
+// v50: the date an overview was first created, stored on the plan as
+// plan.blockOverviewCreatedAt ("YYYY-MM-DD"). Set automatically when a block
+// overview goes from empty to written; the coach can correct it.
+function fmtOverviewCreated(plan) {
+  const v = plan?.blockOverviewCreatedAt;
+  if (!v) return "";
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + "T12:00:00") : new Date(v);
+  if (isNaN(d)) return "";
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+}
+function OverviewCreatedInput({ plan, onPatch }) {
+  if (!overviewKeyOf(plan)) return null;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "6px 0 8px" }}>
+      <span style={{ ...mono, fontSize: 10, color: C.muted }}>CREATED</span>
+      <input type="date" value={plan?.blockOverviewCreatedAt || ""} onChange={e => onPatch({ blockOverviewCreatedAt: e.target.value })}
+        style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "4px 8px", color: C.white, fontSize: 12, outline: "none", colorScheme: "light dark", ...mono }} />
+    </div>
+  );
+}
+// v50: Got it for an unread overview only unlocks once the athlete has
+// scrolled to the end of it (the end marker has been on screen).
+function ScrollGatedGotIt({ onGotIt, color, previewMode }) {
+  const endRef = React.useRef(null);
+  const [reachedEnd, setReachedEnd] = useState(false);
+  useEffect(() => {
+    if (reachedEnd) return;
+    const el = endRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") { setReachedEnd(true); return; }
+    const io = new IntersectionObserver(entries => { if (entries.some(en => en.isIntersecting)) setReachedEnd(true); }, { threshold: 0.5 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [reachedEnd]);
+  return (
+    <div ref={endRef} style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 10, marginTop: 12 }}>
+      {previewMode && <span style={{ ...mono, fontSize: 10, color: C.muted, marginRight: "auto" }}>Preview — tapping won't mark it read for the athlete</span>}
+      {!reachedEnd && !previewMode && <span style={{ ...mono, fontSize: 10, color: C.muted, marginRight: "auto" }}>Scroll to the end to finish reading ↓</span>}
+      <button type="button" disabled={!reachedEnd} onClick={() => reachedEnd && onGotIt()}
+        style={{ touchAction: "manipulation", ...mono, fontSize: 12, padding: "9px 18px", borderRadius: 7, border: "none", background: reachedEnd ? color : C.gray3, color: reachedEnd ? "#fff" : C.muted, cursor: reachedEnd ? "pointer" : "default" }}>Got it ✓</button>
+    </div>
+  );
+}
+
 // Coach-side receipt line
 function ReadReceipt({ status, name }) {
   if (!status) return null;
@@ -2323,6 +2368,7 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
                   <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>BLOCK OVERVIEW (athletes see this)</div>
                   <OverviewNewToggle plan={plan} athleteProgress={athleteProgress} onPatch={patch => updateBlock(patch)} name={athlete?.name?.split(" ")[0] || "athlete"} />
                   <ReadReceipt status={readStatus(plan, athleteProgress).overview} name={athlete?.name?.split(" ")[0] || "athlete"} />
+                  <OverviewCreatedInput plan={plan} onPatch={patch => updateBlock(patch)} />
                   <textarea value={plan?.blockNotes || ""} onChange={e => updateBlock({ blockNotes: e.target.value })}
                     placeholder="Coaching notes for this block. Markdown OK." rows={3}
                     style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 13, outline: "none", resize: "vertical", fontFamily: "inherit" }} />
@@ -2865,6 +2911,7 @@ function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [
         </div>
         <OverviewNewToggle plan={plan} athleteProgress={athleteProgress} onPatch={patch => onPlanChange({ ...plan, ...patch })} name={athlete?.name?.split(" ")[0] || "athlete"} />
         <ReadReceipt status={readStatus(plan, athleteProgress).overview} name={athlete?.name?.split(" ")[0] || "athlete"} />
+        <OverviewCreatedInput plan={plan} onPatch={patch => onPlanChange({ ...plan, ...patch })} />
         <RichTextEditor value={plan?.blockNotes || ""} onChange={v => onPlanChange({ ...plan, blockNotes: v })}
           placeholder="Write notes about the goals, purpose, and context of this training block. Use **bold**, *italic*, - bullets. Athletes will see this when they tap 'Overview'."
           rows={4} />
@@ -5792,41 +5839,54 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
         )}
 
         {/* Plan Overview — an unmistakable button on the home page. Starts
-            collapsed; tapping expands the overview (image + notes) below it. */}
-        {(plan.blockNotes || plan.blockImageUrl) && (
+            collapsed; tapping expands the overview (image + notes) below it.
+            v50: "Must read!" call to action + created date. While the
+            overview is unread it can't be collapsed again: the athlete has to
+            scroll to the end and tap Got it. Opening it no longer counts as read. */}
+        {(plan.blockNotes || plan.blockImageUrl) && (() => {
+          const lockedOpen = overviewOpen && isOverviewNew;
+          const created = fmtOverviewCreated(plan);
+          return (
           <div style={{ marginBottom: 16 }}>
-            <button onClick={() => { setOverviewOpen(v => !v); markOverviewSeen(); }}
+            <button onClick={() => { if (lockedOpen) return; setOverviewOpen(v => !v); }}
               style={{
                 width: "100%",
                 background: overviewOpen ? C.gray2 : C.gray,
-                border: `1px solid ${C.border}`,
+                border: isOverviewNew ? `1.5px solid ${C.orange}` : `1px solid ${C.border}`,
                 borderRadius: overviewOpen ? "10px 10px 0 0" : 10,
                 padding: "14px 18px",
-                cursor: "pointer",
+                cursor: lockedOpen ? "default" : "pointer",
                 display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
+                textAlign: "left",
               }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span style={{ ...bebas, fontSize: 17, letterSpacing: 1, color: C.white }}>📋 Plan Overview</span>
-                {isOverviewNew && <span style={{ background: C.purple, color: "#fff", ...mono, fontSize: 8, padding: "1px 5px", borderRadius: 3, letterSpacing: 0.5 }}>NEW</span>}
+              <span style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ ...bebas, fontSize: 17, letterSpacing: 1, color: C.white }}>📋 Plan Overview</span>
+                  {isOverviewNew && <span style={{ background: C.purple, color: "#fff", ...mono, fontSize: 8, padding: "1px 5px", borderRadius: 3, letterSpacing: 0.5 }}>NEW</span>}
+                </span>
+                <span style={{ ...mono, fontSize: 11, fontWeight: 700, color: C.orange, lineHeight: 1.4 }}>Must read! Click here to read your plan.</span>
+                {created && <span style={{ ...mono, fontSize: 10, color: C.muted }}>Created {created}</span>}
               </span>
-              <span style={{ ...mono, fontSize: 13, color: C.muted }}>{overviewOpen ? "▲" : "▼"}</span>
+              {!lockedOpen && <span style={{ ...mono, fontSize: 13, color: C.muted }}>{overviewOpen ? "▲" : "▼"}</span>}
             </button>
             {overviewOpen && (
-              <div style={{ background: C.gray, border: `1px solid ${C.border}`, borderTop: "none", borderRadius: "0 0 10px 10px", overflow: "hidden" }}>
+              <div style={{ background: C.gray, border: isOverviewNew ? `1.5px solid ${C.orange}` : `1px solid ${C.border}`, borderTop: "none", borderRadius: "0 0 10px 10px", overflow: "hidden" }}>
                 {plan.blockImageUrl && (
                   <img src={plan.blockImageUrl} alt="Plan overview"
                     onClick={() => window.open(plan.blockImageUrl, "_blank")}
                     style={{ width: "100%", maxHeight: 200, objectFit: "cover", objectPosition: `center ${plan.blockImageFocus || "center"}`, display: "block", cursor: "pointer" }} />
                 )}
-                {plan.blockNotes && (
+                {(plan.blockNotes || isOverviewNew) && (
                   <div style={{ padding: "14px 16px 16px" }}>
-                    <div style={{ fontSize: 14, color: C.white, lineHeight: 1.6 }}>{renderMarkdown(plan.blockNotes, C.white)}</div>
+                    {plan.blockNotes && <div style={{ fontSize: 14, color: C.white, lineHeight: 1.6 }}>{renderMarkdown(plan.blockNotes, C.white)}</div>}
+                    {isOverviewNew && <ScrollGatedGotIt color={C.orange} previewMode={previewMode} onGotIt={() => { markOverviewSeen(); setOverviewOpen(false); }} />}
                   </div>
                 )}
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* New-reply banner — replies would otherwise be easy to miss.
             v28: shows only replies on published weeks (reachable ones), and
@@ -5865,14 +5925,14 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
 
         {/* Athlete info modal */}
         {showAthleteInfo && ReactDOM.createPortal(
-          <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.88)", zIndex: 9997, display: "flex", flexDirection: "column", justifyContent: "flex-end" }} onClick={() => { setShowAthleteInfo(false); if (plan.blockUpdate) markUpdateSeen(); markOverviewSeen(); }}>
+          <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.88)", zIndex: 9997, display: "flex", flexDirection: "column", justifyContent: "flex-end" }} onClick={() => { setShowAthleteInfo(false); if (plan.blockUpdate) markUpdateSeen(); }}>
             <div style={{ background: C.black, borderRadius: "16px 16px 0 0", maxHeight: "85vh", display: "flex", flexDirection: "column", border: `1px solid ${C.border}`, maxWidth: 420, width: "100%", margin: "0 auto" }} onClick={e => e.stopPropagation()}>
               <div style={{ display: "flex", justifyContent: "center", padding: "12px 0 4px" }}>
                 <div style={{ width: 36, height: 4, borderRadius: 2, background: C.border }} />
               </div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 20px 16px" }}>
                 <div style={{ ...bebas, fontSize: 20, letterSpacing: 1 }}>{athlete.name}</div>
-                <button onClick={() => { setShowAthleteInfo(false); if (plan.blockUpdate) markUpdateSeen(); markOverviewSeen(); }} style={{ background: "none", border: "none", color: C.muted, fontSize: 22, cursor: "pointer" }}>✕</button>
+                <button onClick={() => { setShowAthleteInfo(false); if (plan.blockUpdate) markUpdateSeen(); }} style={{ background: "none", border: "none", color: C.muted, fontSize: 22, cursor: "pointer" }}>✕</button>
               </div>
               <div style={{ flex: 1, overflowY: "auto", padding: "0 20px 24px" }}>
                 {plan.blockUpdate && (
@@ -6074,12 +6134,13 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
                   <img src={plan.blockImageUrl} alt="" style={{ width: "100%", maxHeight: 200, objectFit: "cover", objectPosition: `center ${plan.blockImageFocus || "center"}`, display: "block" }} />
                 )}
                 <div style={{ padding: "14px 16px" }}>
-                  <div style={{ ...bebas, fontSize: 18, letterSpacing: 1, color: C.white, marginBottom: 8 }}>📋 Plan Overview</div>
-                  {plan.blockNotes && <div style={{ fontSize: 14, color: C.white, lineHeight: 1.6 }}>{renderMarkdown(plan.blockNotes, C.white)}</div>}
-                  <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
-                    {previewMode && <span style={{ ...mono, fontSize: 10, color: C.muted, alignSelf: "center", marginRight: "auto" }}>Preview — tapping won't mark it read for the athlete</span>}
-                    <button type="button" onClick={markOverviewSeen} style={{ touchAction: "manipulation", ...mono, fontSize: 12, padding: "9px 18px", borderRadius: 7, border: "none", background: C.orange, color: "#fff", cursor: "pointer" }}>Got it ✓</button>
+                  <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, marginBottom: 2 }}>
+                    <span style={{ ...bebas, fontSize: 18, letterSpacing: 1, color: C.white }}>📋 Plan Overview</span>
+                    {fmtOverviewCreated(plan) && <span style={{ ...mono, fontSize: 10, color: C.muted, whiteSpace: "nowrap" }}>Created {fmtOverviewCreated(plan)}</span>}
                   </div>
+                  <div style={{ ...mono, fontSize: 11, fontWeight: 700, color: C.orange, marginBottom: 8 }}>Must read! Read through to the end, then tap Got it.</div>
+                  {plan.blockNotes && <div style={{ fontSize: 14, color: C.white, lineHeight: 1.6 }}>{renderMarkdown(plan.blockNotes, C.white)}</div>}
+                  <ScrollGatedGotIt color={C.orange} previewMode={previewMode} onGotIt={markOverviewSeen} />
                 </div>
               </div>
             )}
@@ -9538,6 +9599,8 @@ function AppInner() {
       const existing = prev[id];
 
       const merged = { ...existing, ...plan };
+      // v50: date a block overview the moment it goes from empty to written.
+      if (overviewKeyOf(merged) && !overviewKeyOf(existing) && !merged.blockOverviewCreatedAt) merged.blockOverviewCreatedAt = localDateStr();
       // Hard guard: never save a plan with no weeks
       if (merged.weeks && merged.weeks.length === 0) {
         console.warn('[updatePlan] Blocked: would save empty plan for', id);
