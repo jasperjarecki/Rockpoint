@@ -4610,7 +4610,7 @@ function FatigueLog({ athlete, isCoach = false, forcedView = null, autoOpenLog =
   );
 }
 
-function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progress, onProgressChange, onOverflowChange, onEditExercise, onLogout, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, darkMode, onToggleDark, unreadReplies = [], onReplySeen, previewMode = false }) {
+export function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progress, onProgressChange, onOverflowChange, onEditExercise, onLogout, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, darkMode, onToggleDark, unreadReplies = [], onReplySeen, previewMode = false }) {
   // v41: ignore stale shared-day indices (own day / out of range) at read
   const plan = React.useMemo(() => {
     if (!rawPlan?.weeks) return rawPlan;
