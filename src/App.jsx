@@ -255,6 +255,206 @@ function OverviewCreatedInput({ plan, onPatch }) {
     </div>
   );
 }
+// v51: archive of past plan overviews, for the coach only. Kept as one JSON
+// list per athlete in coach_notes under "<coachKey>:overview-archive:<athleteId>".
+// coach_notes is closed to athletes by its access rules, so an athlete never
+// sees or loads an archived overview; they only ever see plan.blockNotes.
+// Entry: { id, label, text, imageUrl, createdAt, archivedAt }.
+const overviewArchiveKey = (coachKey, athleteId) => `${coachKey}:overview-archive:${athleteId}`;
+async function dbGetOverviewArchive(coachKey, athleteId) {
+  const { data, error } = await sb.from('coach_notes').select('body').eq('coach_id', overviewArchiveKey(coachKey, athleteId)).maybeSingle();
+  if (error) throw error;
+  if (!data?.body) return [];
+  const v = JSON.parse(data.body); // a broken body throws, so it is never saved over
+  return Array.isArray(v) ? v : [];
+}
+async function dbSaveOverviewArchive(coachKey, athleteId, list) {
+  const { error } = await sb.from('coach_notes').upsert({ coach_id: overviewArchiveKey(coachKey, athleteId), body: JSON.stringify(list) });
+  if (error) throw error;
+}
+function fmtArchiveDate(v) {
+  if (!v) return "";
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + "T12:00:00") : new Date(v);
+  if (isNaN(d)) return "";
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+function OverviewArchive({ athlete, plan, onPatch, coachKey }) {
+  const athleteId = athlete?.id;
+  const first = athlete?.name?.split(" ")[0] || "the athlete";
+  const [list, setList] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [err, setErr] = useState("");
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false); // archive sheet
+  const [label, setLabel] = useState("");
+  const [viewing, setViewing] = useState(null);
+  const [confirm, setConfirm] = useState(null); // "restore" | "delete"
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const hasCurrent = !!String(plan?.blockNotes || "").trim();
+
+  useEffect(() => {
+    let alive = true;
+    setLoaded(false); setErr(""); setList([]); setViewing(null); setAsking(false);
+    if (!athleteId || !coachKey) return;
+    dbGetOverviewArchive(coachKey, athleteId)
+      .then(v => { if (alive) { setList(v); setLoaded(true); } })
+      .catch(() => { if (alive) setErr("Couldn't load past overviews."); });
+    return () => { alive = false; };
+  }, [athleteId, coachKey]);
+
+  const entryFromCurrent = (lbl) => ({
+    id: uid(),
+    label: lbl,
+    text: plan?.blockNotes || "",
+    imageUrl: plan?.blockImageUrl || null,
+    createdAt: plan?.blockOverviewCreatedAt || "",
+    archivedAt: new Date().toISOString(),
+  });
+  const defaultLabel = () => {
+    const c = fmtArchiveDate(plan?.blockOverviewCreatedAt);
+    return c ? `Overview from ${c}` : `Overview archived ${fmtArchiveDate(new Date().toISOString())}`;
+  };
+  // Always re-read before writing so two open tabs don't drop entries.
+  const writeList = async (fn) => {
+    const fresh = await dbGetOverviewArchive(coachKey, athleteId);
+    const next = fn(fresh);
+    await dbSaveOverviewArchive(coachKey, athleteId, next);
+    setList(next);
+    return next;
+  };
+
+  const doArchive = async (startFresh) => {
+    if (!hasCurrent || busy) return;
+    setBusy(true); setErr("");
+    try {
+      const entry = entryFromCurrent(label.trim() || defaultLabel());
+      await writeList(l => [entry, ...l]);
+      // Only clear the live overview once the copy is safely saved.
+      if (startFresh) onPatch({ blockNotes: "", blockOverviewCreatedAt: "", blockOverviewShowNew: false });
+      setAsking(false); setOpen(true);
+    } catch (e) { setErr("Couldn't save to the archive, so nothing was changed."); }
+    setBusy(false);
+  };
+  const doRestore = async (entry) => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try {
+      const keepCurrent = hasCurrent ? [entryFromCurrent(`Replaced ${fmtArchiveDate(new Date().toISOString())}`)] : [];
+      await writeList(l => [...keepCurrent, ...l.filter(x => x.id !== entry.id)]);
+      onPatch({ blockNotes: entry.text || "", blockOverviewCreatedAt: entry.createdAt || "", blockOverviewShowNew: false });
+      setViewing(null); setConfirm(null);
+    } catch (e) { setErr("Couldn't restore it, so nothing was changed."); }
+    setBusy(false);
+  };
+  const doDelete = async (entry) => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try { await writeList(l => l.filter(x => x.id !== entry.id)); setViewing(null); setConfirm(null); }
+    catch (e) { setErr("Couldn't delete it."); }
+    setBusy(false);
+  };
+  const copyText = async (entry) => {
+    try { await navigator.clipboard.writeText(entry.text || ""); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch (e) {}
+  };
+
+  const smallBtn = (color = C.muted, solid = false) => ({ ...mono, fontSize: 10, padding: "5px 9px", background: solid ? color : "none", border: `1px solid ${solid ? color : C.border}`, borderRadius: 4, color: solid ? "#fff" : color, cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1 });
+  if (!athleteId || !coachKey || athleteId === TEMPLATE_CREATOR_ID) return null;
+
+  return (
+    <div style={{ margin: "10px 0 2px", borderTop: `1px dashed ${C.border}`, paddingTop: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+        <button onClick={() => setOpen(v => !v)} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", ...mono, fontSize: 10, color: C.muted, letterSpacing: 1, textTransform: "uppercase" }}>
+          🗄 Past overviews {loaded ? `(${list.length})` : ""} <span style={{ fontSize: 9 }}>{open ? "▲" : "▼"}</span>
+        </button>
+        <button onClick={() => { setLabel(defaultLabel()); setAsking(true); }} disabled={!hasCurrent || busy}
+          style={{ ...smallBtn(C.orange), opacity: hasCurrent ? 1 : 0.45, cursor: hasCurrent ? "pointer" : "default" }}
+          title={hasCurrent ? "Save this overview to the archive (only you can see it)" : "No overview to archive"}>Archive this overview</button>
+      </div>
+      <div style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 4 }}>Only you can see these. {first} only ever sees the current overview.</div>
+      {err && <div style={{ ...mono, fontSize: 10, color: "#c0605f", marginTop: 6 }}>{err}</div>}
+
+      {asking && (
+        <div style={{ marginTop: 8, padding: 10, background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6 }}>
+          <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>NAME FOR THE ARCHIVE</div>
+          <input autoFocus value={label} onChange={e => setLabel(e.target.value)} placeholder="e.g. Base 1 overview"
+            style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 5, padding: "6px 8px", color: C.white, fontSize: 12, outline: "none", boxSizing: "border-box" }} />
+          <div style={{ display: "flex", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
+            <button onClick={() => doArchive(true)} disabled={busy} style={smallBtn(C.orange, true)} title={`Saves a copy, then empties the overview so you can write ${first}'s new one`}>Archive & start a new one</button>
+            <button onClick={() => doArchive(false)} disabled={busy} style={smallBtn(C.white)} title="Saves a copy and leaves the current overview as it is">Archive a copy only</button>
+            <button onClick={() => setAsking(false)} disabled={busy} style={smallBtn()}>Cancel</button>
+          </div>
+          <div style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 6, lineHeight: 1.5 }}>"Start a new one" empties the overview {first} sees until you write the new one. The block image stays.</div>
+        </div>
+      )}
+
+      {open && (
+        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+          {!loaded && !err && <div style={{ ...mono, fontSize: 10, color: C.muted }}>Loading…</div>}
+          {loaded && list.length === 0 && <div style={{ ...mono, fontSize: 10, color: C.muted }}>No past overviews yet.</div>}
+          {list.map(e => (
+            <button key={e.id} onClick={() => { setViewing(e); setConfirm(null); }}
+              style={{ textAlign: "left", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "8px 10px", cursor: "pointer", color: C.white }}>
+              <div style={{ fontSize: 13 }}>{e.label || "Overview"}</div>
+              <div style={{ ...mono, fontSize: 9, color: C.muted, marginTop: 2 }}>
+                {e.createdAt ? `Created ${fmtArchiveDate(e.createdAt)} · ` : ""}Archived {fmtArchiveDate(e.archivedAt)}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {viewing && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 850, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }} onClick={() => !busy && setViewing(null)}>
+          <div style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 10, width: "100%", maxWidth: 620, maxHeight: "88vh", display: "flex", flexDirection: "column" }} onClick={ev => ev.stopPropagation()}>
+            <div style={{ padding: "14px 16px 10px", borderBottom: `1px solid ${C.border}` }}>
+              <div style={{ ...bebas, fontSize: 20, color: C.white }}>{viewing.label || "Overview"}</div>
+              <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 2 }}>
+                {athlete?.name} · {viewing.createdAt ? `Created ${fmtArchiveDate(viewing.createdAt)} · ` : ""}Archived {fmtArchiveDate(viewing.archivedAt)} · only you can see this
+              </div>
+            </div>
+            <div style={{ padding: "12px 16px", overflowY: "auto", flex: 1 }}>
+              {viewing.imageUrl && <img src={viewing.imageUrl} alt="" onError={ev => { ev.currentTarget.style.display = "none"; }} style={{ width: "100%", maxHeight: 180, objectFit: "cover", borderRadius: 6, marginBottom: 10 }} />}
+              {viewing.text ? <div style={{ fontSize: 14, color: C.white, lineHeight: 1.6 }}>{renderMarkdown(viewing.text, C.white)}</div>
+                : <div style={{ ...mono, fontSize: 11, color: C.muted }}>(No text)</div>}
+            </div>
+            <div style={{ padding: "10px 16px 14px", borderTop: `1px solid ${C.border}` }}>
+              {confirm === "restore" ? (
+                <div>
+                  <div style={{ fontSize: 13, color: C.white, lineHeight: 1.5, marginBottom: 8 }}>
+                    This becomes {first}'s current overview{hasCurrent ? ", and the one they have now goes into the archive first" : ""}. It won't show as new until you flip the switch.
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button onClick={() => doRestore(viewing)} disabled={busy} style={smallBtn(C.orange, true)}>Make it current</button>
+                    <button onClick={() => setConfirm(null)} disabled={busy} style={smallBtn()}>Cancel</button>
+                  </div>
+                </div>
+              ) : confirm === "delete" ? (
+                <div>
+                  <div style={{ fontSize: 13, color: C.white, lineHeight: 1.5, marginBottom: 8 }}>Delete this past overview for good?</div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button onClick={() => doDelete(viewing)} disabled={busy} style={smallBtn("#a05555", true)}>Delete</button>
+                    <button onClick={() => setConfirm(null)} disabled={busy} style={smallBtn()}>Cancel</button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button onClick={() => setConfirm("restore")} style={smallBtn(C.orange)}>Make current again</button>
+                  <button onClick={() => copyText(viewing)} style={smallBtn(C.white)}>{copied ? "Copied" : "Copy text"}</button>
+                  <button onClick={() => setConfirm("delete")} style={smallBtn("#a05555")}>Delete</button>
+                  <div style={{ flex: 1 }} />
+                  <button onClick={() => setViewing(null)} style={smallBtn()}>Close</button>
+                </div>
+              )}
+              {err && <div style={{ ...mono, fontSize: 10, color: "#c0605f", marginTop: 6 }}>{err}</div>}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // v50: Got it for an unread overview only unlocks once the athlete has
 // scrolled to the end of it (the end marker has been on screen).
 function ScrollGatedGotIt({ onGotIt, color, previewMode }) {
@@ -2156,7 +2356,7 @@ function useIsMobile() {
 // Mobile plan editor — drill-down through Weeks -> Days -> Exercises.
 // Pass 2: reorder mode, add-exercise sheet, undo toast, block-info card,
 // "More" expand on each exercise card.
-function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress }) {
+function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
   // view: "weeks" | "days" | "day"
   const [view, setView] = useState("weeks");
   const [weekIdx, setWeekIdx] = useState(0);
@@ -2372,6 +2572,7 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
                   <textarea value={plan?.blockNotes || ""} onChange={e => updateBlock({ blockNotes: e.target.value })}
                     placeholder="Coaching notes for this block. Markdown OK." rows={3}
                     style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 13, outline: "none", resize: "vertical", fontFamily: "inherit" }} />
+                  <OverviewArchive athlete={athlete} plan={plan} onPatch={patch => updateBlock(patch)} coachKey={coachKey} />
                 </div>
                 <div>
                   <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>BLOCK UPDATE (visible to athlete)</div>
@@ -2684,7 +2885,7 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
   return null;
 }
 
-function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [], onSaveTemplate, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress }) {
+function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [], onSaveTemplate, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
   const [_activeWeek, _setActiveWeek] = useState(0);
   const activeWeek = sharedWeekIdx !== undefined ? sharedWeekIdx : _activeWeek;
   const setActiveWeek = setSharedWeekIdx || _setActiveWeek;
@@ -2915,6 +3116,7 @@ function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [
         <RichTextEditor value={plan?.blockNotes || ""} onChange={v => onPlanChange({ ...plan, blockNotes: v })}
           placeholder="Write notes about the goals, purpose, and context of this training block. Use **bold**, *italic*, - bullets. Athletes will see this when they tap 'Overview'."
           rows={4} />
+        <OverviewArchive athlete={athlete} plan={plan} onPatch={patch => onPlanChange({ ...plan, ...patch })} coachKey={coachKey} />
         {showPasteDraft && (
           <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 800, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={() => setShowPasteDraft(false)}>
             <div style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 10, padding: 20, width: "100%", maxWidth: 560, maxHeight: "85vh", display: "flex", flexDirection: "column" }} onClick={e => e.stopPropagation()}>
@@ -8748,6 +8950,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             <div style={{ display: "flex", flexDirection: "column", height: "100%", overflowY: "auto" }}>
               {isMobile && selected.id !== TEMPLATE_CREATOR_ID ? (
                 <MobileCoachPlanEditor
+                  coachKey={coachNoteKey}
                   athlete={selected}
                   plan={plans[selected.id]}
                   onPlanChange={(p) => { pushHistory(selected.id, plans[selected.id]); onPlanChange(selected.id, p); }}
@@ -8758,6 +8961,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                 />
               ) : (
                 <CoachPlanEditor
+                  coachKey={coachNoteKey}
                   athleteProgress={progress[selected.id]}
                   athlete={selected}
                   plan={plans[selected.id]}
