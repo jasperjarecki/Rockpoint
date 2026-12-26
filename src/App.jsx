@@ -262,15 +262,13 @@ function OverviewCreatedInput({ plan, onPatch }) {
 // Entry: { id, label, text, imageUrl, createdAt, archivedAt }.
 const overviewArchiveKey = (coachKey, athleteId) => `${coachKey}:overview-archive:${athleteId}`;
 async function dbGetOverviewArchive(coachKey, athleteId) {
-  const { data, error } = await sb.from('coach_notes').select('body').eq('coach_id', overviewArchiveKey(coachKey, athleteId)).maybeSingle();
-  if (error) throw error;
+  const data = { body: localStorage.getItem('h:' + overviewArchiveKey(coachKey, athleteId)) };
   if (!data?.body) return [];
   const v = JSON.parse(data.body); // a broken body throws, so it is never saved over
   return Array.isArray(v) ? v : [];
 }
 async function dbSaveOverviewArchive(coachKey, athleteId, list) {
-  const { error } = await sb.from('coach_notes').upsert({ coach_id: overviewArchiveKey(coachKey, athleteId), body: JSON.stringify(list) });
-  if (error) throw error;
+  localStorage.setItem('h:' + overviewArchiveKey(coachKey, athleteId), JSON.stringify(list));
 }
 function fmtArchiveDate(v) {
   if (!v) return "";
@@ -2356,7 +2354,7 @@ function useIsMobile() {
 // Mobile plan editor — drill-down through Weeks -> Days -> Exercises.
 // Pass 2: reorder mode, add-exercise sheet, undo toast, block-info card,
 // "More" expand on each exercise card.
-function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
+export function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
   // view: "weeks" | "days" | "day"
   const [view, setView] = useState("weeks");
   const [weekIdx, setWeekIdx] = useState(0);
@@ -2885,7 +2883,7 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
   return null;
 }
 
-function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [], onSaveTemplate, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
+export function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [], onSaveTemplate, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
   const [_activeWeek, _setActiveWeek] = useState(0);
   const activeWeek = sharedWeekIdx !== undefined ? sharedWeekIdx : _activeWeek;
   const setActiveWeek = setSharedWeekIdx || _setActiveWeek;
