@@ -2356,189 +2356,561 @@ function useIsMobile() {
 // Mobile plan editor — drill-down through Weeks -> Days -> Exercises.
 // Pass 2: reorder mode, add-exercise sheet, undo toast, block-info card,
 // "More" expand on each exercise card.
+// ── Mobile plan builder helpers ──────────────────────────────────────────
+// Week labels of the plain "Week N" form follow their position, so copying,
+// moving or deleting weeks on the phone keeps the numbering in order.
+// Custom labels ("Deload", "Week 3 · Test") are never touched.
+const PLAIN_WEEK_LABEL = /^Week \d+$/;
+const renumberPlainWeeks = (ws) => ws.map((w, i) => PLAIN_WEEK_LABEL.test(w?.label || "") && w.label !== `Week ${i + 1}` ? { ...w, label: `Week ${i + 1}` } : w);
+const mCloneEx = (e) => ({ ...stripShared(e), id: uid() });
+const mCloneDay = (d, label) => ({ ...d, label: label != null ? label : d.label, exercises: (d.exercises || []).map(mCloneEx) });
+// Within one week shared-day indices stay valid, so a whole-week copy keeps them (same as desktop).
+const mCloneWeek = (w, label) => ({ ...w, label, days: (w.days || []).map(d => ({ ...d, exercises: (d.exercises || []).map(e => ({ ...e, id: uid() })) })) });
+const mCleanDays = (days) => sanitizeDaysShared(days).map(d => ({ ...d, exercises: (d.exercises || []).map(e => { if (!e._wasShared) return e; const { _wasShared, ...r } = e; return r; }) }));
+const mLogged = (v) => !!(v && typeof v === "object" && (v.checked || (typeof v.note === "string" && v.note.trim())));
+const mDayHasLogs = (prog, wi, di) => { const d = prog?.[`w${wi}_d${di}`]; return !!(d && typeof d === "object" && Object.values(d).some(mLogged)); };
+const mWeekHasLogs = (prog, wi) => Object.keys(prog || {}).some(k => k.startsWith(`w${wi}_d`) && prog[k] && typeof prog[k] === "object" && Object.values(prog[k]).some(mLogged));
+const mWeeksFromHaveLogs = (prog, from) => Object.keys(prog || {}).some(k => { const m = /^w(\d+)_d\d+$/.exec(k); return m && Number(m[1]) >= from && prog[k] && typeof prog[k] === "object" && Object.values(prog[k]).some(mLogged); });
+// currentWeekOverride is a number (old) or { weekIdx, setOnDate, changeoverDay }.
+const mMapOverride = (ov, fn) => {
+  if (ov == null) return ov;
+  if (typeof ov === "number") { const n = fn(ov); return n == null ? null : n; }
+  if (typeof ov === "object" && typeof ov.weekIdx === "number") { const n = fn(ov.weekIdx); return n == null ? null : { ...ov, weekIdx: n }; }
+  return ov;
+};
+// Mirrors updatePlan's guard, so an undo that would be refused isn't offered.
+const mSaveAllowed = (fromLen, toLen) => toLen > 0 && !(fromLen > 2 && toLen < Math.floor(fromLen / 2));
+let mClipboard = { day: null, ex: null }; // survives switching athletes
+
+function MHeader({ title, sub, onBack, right = null }) {
+  return (
+    <div style={{ position: "sticky", top: 0, zIndex: 10, background: C.black, borderBottom: `1px solid ${C.border}`, padding: "10px 12px", display: "flex", alignItems: "center", gap: 8 }}>
+      {onBack ? (
+        <button onClick={onBack} aria-label="Back" style={{ ...mono, fontSize: 16, padding: "6px 12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.white, cursor: "pointer" }}>‹</button>
+      ) : <div style={{ width: 4 }} />}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ ...bebas, fontSize: 18, letterSpacing: 0.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</div>
+        {sub && <div style={{ ...mono, fontSize: 10, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sub}</div>}
+      </div>
+      {right}
+    </div>
+  );
+}
+
+function MSheet({ title, sub, onClose, children, footer }) {
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 500, display: "flex", alignItems: "flex-end" }}>
+      <div onClick={e => e.stopPropagation()} style={{ width: "100%", background: C.gray2, borderTop: `1px solid ${C.border}`, borderRadius: "14px 14px 0 0", padding: "14px 14px calc(14px + env(safe-area-inset-bottom, 0px))", maxHeight: "86vh", display: "flex", flexDirection: "column", boxSizing: "border-box" }}>
+        <div style={{ width: 36, height: 4, borderRadius: 2, background: C.gray3, margin: "0 auto 10px", flexShrink: 0 }} />
+        {title && <div style={{ ...bebas, fontSize: 19, marginBottom: sub ? 2 : 10, flexShrink: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</div>}
+        {sub && <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 10, flexShrink: 0 }}>{sub}</div>}
+        <div style={{ overflowY: "auto", flex: 1, minHeight: 0, WebkitOverflowScrolling: "touch" }}>{children}</div>
+        {footer && <div style={{ flexShrink: 0, paddingTop: 10 }}>{footer}</div>}
+      </div>
+    </div>
+  );
+}
+
+function MAction({ icon, label, sub, onClick, danger, disabled }) {
+  return (
+    <button onClick={disabled ? undefined : onClick} disabled={disabled}
+      style={{ width: "100%", textAlign: "left", background: "none", border: "none", borderBottom: `1px solid ${C.border}`, padding: "13px 4px", display: "flex", alignItems: "center", gap: 12, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.4 : 1 }}>
+      <span style={{ width: 22, textAlign: "center", fontSize: 15, color: danger ? "#a05555" : C.muted }}>{icon}</span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 14, color: danger ? "#a05555" : C.white }}>{label}</span>
+        {sub && <span style={{ display: "block", ...mono, fontSize: 10, color: C.muted, marginTop: 2 }}>{sub}</span>}
+      </span>
+    </button>
+  );
+}
+
+const mInput = () => ({ width: "100%", boxSizing: "border-box", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 16, outline: "none" });
+const mLabel = () => ({ ...mono, fontSize: 10, color: C.muted, marginBottom: 4, textTransform: "uppercase", letterSpacing: 1 });
+const mBtn = (primary) => ({ flex: primary ? 2 : 1, ...mono, fontSize: 12, padding: "12px", background: primary ? C.orange : "none", border: primary ? "none" : `1px solid ${C.border}`, borderRadius: 8, color: primary ? "#fff" : C.muted, cursor: "pointer" });
+const mDots = () => ({ ...mono, fontSize: 16, lineHeight: 1, padding: "8px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer", flexShrink: 0 });
+const mArrow = (off) => ({ ...mono, fontSize: 12, padding: "8px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: off ? C.gray3 : C.white, cursor: off ? "default" : "pointer", whiteSpace: "nowrap", maxWidth: "38%", overflow: "hidden", textOverflow: "ellipsis" });
+
 function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedWeekIdx, setSharedWeekIdx, sharedDay, setSharedDay, athleteProgress, coachKey }) {
-  // view: "weeks" | "days" | "day"
+  // view: "weeks" (plan outline) | "days" (one week) | "day" (one day)
   const [view, setView] = useState("weeks");
   const [weekIdx, setWeekIdx] = useState(0);
   const [dayIdx, setDayIdx] = useState(0);
 
-  // Publish-sheet visibility
   const [showPublish, setShowPublish] = useState(false);
   const [publishDraft, setPublishDraft] = useState([]);
-
-  // Block-info card collapsed/expanded
   const [showBlockInfo, setShowBlockInfo] = useState(false);
   const [uploadingBlockImage, setUploadingBlockImage] = useState(false);
 
-  // Day-view state
-  const [reorderMode, setReorderMode] = useState(false);
+  const [reorderWeeks, setReorderWeeks] = useState(false);
+  const [reorderDays, setReorderDays] = useState(false);
+  const [reorderMode, setReorderMode] = useState(false); // exercises in the day view
+  const [arranging, setArranging] = useState(false);     // drag-and-drop "Arrange days" board
+  const [sheet, setSheet] = useState(null);              // the one open action sheet, see renderSheet()
   const [showAddSheet, setShowAddSheet] = useState(false);
-  const [arranging, setArranging] = useState(false); // drag-and-drop "Arrange days" board
   const [draftEx, setDraftEx] = useState({ text: "", sets: "", category: "Strength", notes: "" });
-  const [expandedMore, setExpandedMore] = useState(new Set()); // exercise ids whose "More" panel is open
   const [uploadingExImageId, setUploadingExImageId] = useState(null);
+  const [, setClipTick] = useState(0);
+  const setClip = (patch) => { mClipboard = { ...mClipboard, ...patch }; setClipTick(t => t + 1); };
 
-  // Undo toast — supports a single pending toast at a time. If a new
-  // delete happens before the previous expires, the previous is forfeited
-  // (its 5s elapsed deleting is permanent).
-  const [undoToast, setUndoToast] = useState(null); // { kind, payload, expiresAt }
+  // One undo toast at a time. "snapshot" restores the plan fields a change touched.
+  const [undoToast, setUndoToast] = useState(null); // { kind, msg, payload }
   const undoTimerRef = React.useRef(null);
   const queueUndoToast = (toast) => {
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
     setUndoToast(toast);
     undoTimerRef.current = setTimeout(() => setUndoToast(null), 5000);
   };
-  const clearUndo = () => {
-    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    setUndoToast(null);
-  };
+  const clearUndo = () => { if (undoTimerRef.current) clearTimeout(undoTimerRef.current); setUndoToast(null); };
   useEffect(() => () => { if (undoTimerRef.current) clearTimeout(undoTimerRef.current); }, []);
 
   const weeks = plan?.weeks || [];
   const published = plan?.published || [];
+  const prog = athleteProgress || {};
+  const first = athlete?.name?.split(" ")[0] || "The athlete";
+  const isLiveWeek = (i) => published.includes(i);
 
-  // ── Plan mutations ─────────────────────────────────────────────────────
-  const updateWeek = (i, days) => {
-    const w = weeks.map((wk, j) => j === i ? { ...wk, days } : wk);
-    onPlanChange({ ...plan, weeks: w });
+  // ── Core writes ────────────────────────────────────────────────────────
+  // Typing goes through edit(): one undo step per field you edit, not per keystroke.
+  const edit = (patch, key) => onPlanChange({ ...plan, ...patch }, key ? { coalesce: key } : undefined);
+  // Structural changes go through commit(): a new undo step plus the Undo toast.
+  const commit = (msg, patch) => {
+    const before = {};
+    Object.keys(patch).forEach(k => { before[k] = plan ? plan[k] : undefined; });
+    onPlanChange({ ...plan, ...patch });
+    const fromLen = (patch.weeks || weeks).length;
+    const canUndo = mSaveAllowed(fromLen, (before.weeks || weeks).length);
+    queueUndoToast({ kind: "snapshot", msg, payload: canUndo ? before : null });
   };
+  const undo = () => {
+    if (!undoToast) return;
+    if (undoToast.kind === "snapshot" && undoToast.payload) onPlanChange({ ...plan, ...undoToast.payload });
+    if (undoToast.kind === "exercise_delete") {
+      const { wi, di, ei, ex } = undoToast.payload;
+      const day = weeks[wi]?.days[di];
+      if (day) { const exs = [...day.exercises]; exs.splice(ei, 0, ex); onPlanChange({ ...plan, weeks: weeks.map((w, j) => j === wi ? { ...w, days: w.days.map((d, k) => k === di ? { ...d, exercises: exs } : d) } : w) }); }
+    }
+    clearUndo();
+  };
+
+  const setWeekDays = (ws, wi, days) => ws.map((w, j) => j === wi ? { ...w, days: mCleanDays(days) } : w);
+  const updateDayFields = (wi, di, patch, key) => edit({ weeks: weeks.map((w, j) => j !== wi ? w : { ...w, days: w.days.map((d, k) => k === di ? { ...d, ...patch } : d) }) }, key);
+  const updateExercise = (wi, di, exId, patch, key) => edit({ weeks: weeks.map((w, j) => j !== wi ? w : { ...w, days: w.days.map((d, k) => k !== di ? d : { ...d, exercises: d.exercises.map(e => e.id === exId ? { ...e, ...patch } : e) }) }) }, key);
+
+  // ── Week actions ───────────────────────────────────────────────────────
   const addWeek = () => {
-    const newWeek = { label: `Week ${weeks.length + 1}`, days: [{ label: "Day 1", exercises: [] }] };
-    onPlanChange({ ...plan, weeks: [...weeks, newWeek] });
+    const ws = renumberPlainWeeks([...weeks, { label: `Week ${weeks.length + 1}`, days: [{ label: "Day 1", exercises: [] }] }]);
+    commit("Week added", { weeks: ws });
+  };
+  const duplicateWeek = (wi, copies, where) => {
+    const src = weeks[wi];
+    if (!src || copies < 1) return;
+    const at = where === "after" ? wi + 1 : weeks.length;
+    if (at < weeks.length && mWeeksFromHaveLogs(prog, at) &&
+      !window.confirm(`${first} has logged workouts in the weeks after ${src.label}. Putting copies in between shifts those weeks later, and their logged checks and notes would then show on the wrong week. Add the copies anyway?`)) return;
+    const plain = PLAIN_WEEK_LABEL.test(src.label || "");
+    const made = Array.from({ length: copies }, (_, k) => mCloneWeek(src, plain ? "Week 0" : `${src.label} (copy${copies > 1 ? ` ${k + 1}` : ""})`));
+    const ws = renumberPlainWeeks([...weeks.slice(0, at), ...made, ...weeks.slice(at)]);
+    const shift = (p) => p >= at ? p + copies : p;
+    commit(`${copies} cop${copies === 1 ? "y" : "ies"} of ${src.label} added as draft${copies === 1 ? "" : "s"}`, {
+      weeks: ws, published: published.map(shift), currentWeekOverride: mMapOverride(plan?.currentWeekOverride, shift),
+    });
+  };
+  const moveWeek = (i, dir) => {
+    const j = i + dir;
+    if (j < 0 || j >= weeks.length) return;
+    if ((mWeekHasLogs(prog, i) || mWeekHasLogs(prog, j)) &&
+      !window.confirm(`${first} has logged workouts in one of these weeks. Logged checks and notes stay with the week's position, so after the move they'd show on the other week. Move it anyway?`)) return;
+    const w = [...weeks];
+    [w[i], w[j]] = [w[j], w[i]];
+    const swap = (p) => p === i ? j : p === j ? i : p;
+    commit(`${weeks[i].label} moved ${dir < 0 ? "up" : "down"}`, {
+      weeks: renumberPlainWeeks(w), published: published.map(swap).sort((a, b) => a - b), currentWeekOverride: mMapOverride(plan?.currentWeekOverride, swap),
+    });
+    if (weekIdx === i) setWeekIdx(j); else if (weekIdx === j) setWeekIdx(i);
   };
   const deleteWeek = (i) => {
-    if (!window.confirm(`Delete ${weeks[i].label}? All days and exercises in this week will be removed.`)) return;
-    onPlanChange({ ...plan, weeks: weeks.filter((_, j) => j !== i), published: published.filter(p => p !== i).map(p => p > i ? p - 1 : p) });
-    if (weekIdx >= i && weekIdx > 0) setWeekIdx(weekIdx - 1);
+    if (weeks.length <= 1) { window.alert("A plan needs at least one week, so the last week can't be deleted."); return; }
+    const logs = mWeekHasLogs(prog, i);
+    if (!window.confirm(`Delete ${weeks[i].label}? All its days and exercises go.${logs ? ` ${first} has logged workouts in this week.` : ""}${isLiveWeek(i) ? ` It's live, so ${first} stops seeing it.` : ""}`)) return;
+    const map = (p) => p === i ? null : p > i ? p - 1 : p;
+    commit(`${weeks[i].label} deleted`, {
+      weeks: renumberPlainWeeks(weeks.filter((_, j) => j !== i)),
+      published: published.map(map).filter(p => p != null),
+      currentWeekOverride: mMapOverride(plan?.currentWeekOverride, p => p === i ? Math.max(0, i - 1) : map(p)),
+    });
+    setWeekIdx(Math.max(0, Math.min(weekIdx > i ? weekIdx - 1 : weekIdx, weeks.length - 2)));
     setView("weeks");
   };
+  const toggleLive = (i) => {
+    const on = isLiveWeek(i);
+    onPublish(on ? published.filter(p => p !== i) : [...published, i].sort((a, b) => a - b));
+    queueUndoToast({ kind: "info", msg: on ? `${weeks[i].label} hidden from ${first}` : `${weeks[i].label} is live for ${first}` });
+  };
+
+  // ── Day actions ────────────────────────────────────────────────────────
   const addDay = (wi) => {
     const wk = weeks[wi];
-    const newDays = [...wk.days, { label: `Day ${wk.days.length + 1}`, exercises: [] }];
-    updateWeek(wi, newDays);
+    commit("Day added", { weeks: setWeekDays(weeks, wi, [...wk.days, { label: `Day ${wk.days.length + 1}`, exercises: [] }]) });
   };
+  const duplicateDay = (wi, di) => {
+    const days = [...weeks[wi].days];
+    const src = days[di];
+    // Insert after it; shared indices of later days shift up by one.
+    const shifted = remapDaysShared(days, x => x > di ? x + 1 : x);
+    const nd = [...shifted.slice(0, di + 1), mCloneDay(src, `${src.label} (copy)`), ...shifted.slice(di + 1)];
+    commit(`${src.label} duplicated`, { weeks: setWeekDays(weeks, wi, nd) });
+  };
+  const moveDay = (wi, di, dir) => {
+    const days = weeks[wi].days;
+    const dj = di + dir;
+    if (dj < 0 || dj >= days.length) return;
+    if ((mDayHasLogs(prog, wi, di) || mDayHasLogs(prog, wi, dj)) &&
+      !window.confirm(`${first} has logged one of these days. Logged checks and notes stay with the day's position, so after the move they'd show on the other day. Move it anyway?`)) return;
+    const sw = [...days];
+    [sw[di], sw[dj]] = [sw[dj], sw[di]];
+    commit(`${days[di].label} moved ${dir < 0 ? "earlier" : "later"}`, { weeks: setWeekDays(weeks, wi, remapDaysShared(sw, x => x === di ? dj : x === dj ? di : x)) });
+    if (view === "day" && dayIdx === di) setDayIdx(dj);
+  };
+  const removeDayFrom = (days, di) => remapDaysShared(days.filter((_, j) => j !== di), x => x === di ? null : x > di ? x - 1 : x);
   const deleteDay = (wi, di) => {
-    if (!window.confirm(`Delete ${weeks[wi].days[di].label}? All exercises in this day will be removed.`)) return;
-    const newDays = weeks[wi].days.filter((_, j) => j !== di);
-    updateWeek(wi, newDays);
+    const days = weeks[wi].days;
+    if (days.length <= 1) { window.alert("A week needs at least one day. Delete the week instead."); return; }
+    const logs = mDayHasLogs(prog, wi, di);
+    if (!window.confirm(`Delete ${days[di].label}? All its exercises go.${logs ? ` ${first} has logged this day.` : ""}`)) return;
+    commit(`${days[di].label} deleted`, { weeks: setWeekDays(weeks, wi, removeDayFrom(days, di)) });
+    setDayIdx(Math.max(0, Math.min(dayIdx, days.length - 2)));
     setView("days");
   };
-  const updateDay = (wi, di, day) => {
-    const newDays = weeks[wi].days.map((d, j) => j === di ? day : d);
-    updateWeek(wi, newDays);
+  const copyDayToWeek = (wi, di, ti, move) => {
+    const src = weeks[wi].days[di];
+    if (move && mDayHasLogs(prog, wi, di) &&
+      !window.confirm(`${first} has logged ${src.label}. Moving it leaves those checks and notes behind. Move it anyway?`)) return;
+    let ws = setWeekDays(weeks, ti, [...weeks[ti].days, mCloneDay(src)]);
+    if (move) {
+      if (weeks[wi].days.length <= 1) { window.alert("That's the only day in this week, so it can't be moved out. Copy it instead."); return; }
+      ws = setWeekDays(ws, wi, removeDayFrom(weeks[wi].days, di));
+    }
+    commit(`${src.label} ${move ? "moved" : "copied"} to ${weeks[ti].label}`, { weeks: ws });
+    if (move) { setView("days"); setDayIdx(0); }
   };
-  const addExerciseFromSheet = () => {
+  const copyDayToLaterWeeks = (wi, di) => {
+    const src = weeks[wi].days[di];
+    const later = weeks.length - wi - 1;
+    if (!later) return;
+    let ws = weeks;
+    for (let k = wi + 1; k < weeks.length; k++) ws = setWeekDays(ws, k, [...ws[k].days, mCloneDay(src)]);
+    commit(`${src.label} added to ${later} later week${later === 1 ? "" : "s"}`, { weeks: ws });
+  };
+  const pasteDay = (wi) => {
+    if (!mClipboard.day) return;
+    commit(`${mClipboard.day.label} pasted`, { weeks: setWeekDays(weeks, wi, [...weeks[wi].days, mCloneDay(mClipboard.day)]) });
+  };
+
+  // ── Exercise actions ───────────────────────────────────────────────────
+  const exAt = (wi, di, exId) => (weeks[wi]?.days[di]?.exercises || []).findIndex(e => e.id === exId);
+  const addExerciseFromSheet = (keepOpen) => {
     if (!draftEx.text.trim()) return;
     const day = weeks[weekIdx].days[dayIdx];
     const newEx = { id: uid(), text: draftEx.text.trim(), sets: draftEx.sets, category: draftEx.category, notes: draftEx.notes };
-    updateDay(weekIdx, dayIdx, { ...day, exercises: [...day.exercises, newEx] });
-    setDraftEx({ text: "", sets: "", category: "Strength", notes: "" });
-    setShowAddSheet(false);
+    onPlanChange({ ...plan, weeks: setWeekDays(weeks, weekIdx, weeks[weekIdx].days.map((d, k) => k === dayIdx ? { ...day, exercises: [...day.exercises, newEx] } : d)) });
+    setDraftEx({ text: "", sets: "", category: draftEx.category, notes: "" });
+    if (!keepOpen) setShowAddSheet(false);
   };
-  const updateExercise = (wi, di, ei, patch) => {
+  const deleteExercise = (wi, di, exId) => {
     const day = weeks[wi].days[di];
-    const newExs = day.exercises.map((e, j) => j === ei ? { ...e, ...patch } : e);
-    updateDay(wi, di, { ...day, exercises: newExs });
-  };
-  const deleteExerciseWithUndo = (wi, di, ei) => {
-    const day = weeks[wi].days[di];
-    const removed = day.exercises[ei];
-    const newExs = day.exercises.filter((_, j) => j !== ei);
-    updateDay(wi, di, { ...day, exercises: newExs });
-    queueUndoToast({ kind: "exercise_delete", payload: { wi, di, ei, ex: removed } });
-  };
-  const undoExerciseDelete = () => {
-    if (!undoToast || undoToast.kind !== "exercise_delete") return;
-    const { wi, di, ei, ex } = undoToast.payload;
-    const day = weeks[wi]?.days[di];
-    if (!day) { clearUndo(); return; }
-    const newExs = [...day.exercises];
-    newExs.splice(ei, 0, ex); // restore to original index
-    updateDay(wi, di, { ...day, exercises: newExs });
-    clearUndo();
+    const ei = exAt(wi, di, exId);
+    if (ei < 0) return;
+    onPlanChange({ ...plan, weeks: setWeekDays(weeks, wi, weeks[wi].days.map((d, k) => k === di ? { ...day, exercises: day.exercises.filter(e => e.id !== exId) } : d)) });
+    queueUndoToast({ kind: "exercise_delete", msg: "Exercise deleted", payload: { wi, di, ei, ex: day.exercises[ei] } });
   };
   const moveExercise = (wi, di, ei, dir) => {
     const day = weeks[wi].days[di];
-    const newEi = ei + dir;
-    if (newEi < 0 || newEi >= day.exercises.length) return;
-    const newExs = [...day.exercises];
-    [newExs[ei], newExs[newEi]] = [newExs[newEi], newExs[ei]];
-    updateDay(wi, di, { ...day, exercises: newExs });
+    const ej = ei + dir;
+    if (ej < 0 || ej >= day.exercises.length) return;
+    const exs = [...day.exercises];
+    [exs[ei], exs[ej]] = [exs[ej], exs[ei]];
+    onPlanChange({ ...plan, weeks: setWeekDays(weeks, wi, weeks[wi].days.map((d, k) => k === di ? { ...day, exercises: exs } : d)) });
+  };
+  const duplicateExercise = (wi, di, exId) => {
+    const day = weeks[wi].days[di];
+    const ei = exAt(wi, di, exId);
+    const exs = [...day.exercises.slice(0, ei + 1), mCloneEx(day.exercises[ei]), ...day.exercises.slice(ei + 1)];
+    commit("Exercise duplicated", { weeks: setWeekDays(weeks, wi, weeks[wi].days.map((d, k) => k === di ? { ...day, exercises: exs } : d)) });
+  };
+  const sendExercise = (wi, di, exId, twi, tdi, move) => {
+    const src = weeks[wi].days[di];
+    const ex = src.exercises.find(e => e.id === exId);
+    if (!ex) return;
+    if (move && !(ex.sharedDays?.length) && mLogged(prog[`w${wi}_d${di}`]?.[ex.id]) &&
+      !window.confirm(`${first} already logged "${ex.text || "this exercise"}". On the new day its check and note won't show. Move it anyway?`)) return;
+    const sameWeek = twi === wi;
+    // A move inside the week keeps the exercise (and its shared days); anything else is a fresh copy.
+    const moved = move && sameWeek ? ex : mCloneEx(ex);
+    let ws = weeks;
+    if (move) ws = setWeekDays(ws, wi, ws[wi].days.map((d, k) => k === di ? { ...d, exercises: d.exercises.filter(e => e.id !== exId) } : d));
+    ws = setWeekDays(ws, twi, ws[twi].days.map((d, k) => k === tdi ? { ...d, exercises: [...d.exercises, moved] } : d));
+    const where = `${sameWeek ? "" : weeks[twi].label + " · "}${weeks[twi].days[tdi].label}`;
+    commit(`${ex.text || "Exercise"} ${move ? "moved" : "copied"} to ${where}`, { weeks: ws });
+  };
+  const copyExerciseToLaterWeeks = (wi, di, exId) => {
+    const ex = weeks[wi].days[di].exercises.find(e => e.id === exId);
+    if (!ex) return;
+    let ws = weeks, n = 0, missing = 0;
+    for (let k = wi + 1; k < weeks.length; k++) {
+      if (!ws[k].days[di]) { missing++; continue; }
+      ws = setWeekDays(ws, k, ws[k].days.map((d, j) => j === di ? { ...d, exercises: [...d.exercises, mCloneEx(ex)] } : d));
+      n++;
+    }
+    if (!n) { window.alert(`No later week has a day ${di + 1}.`); return; }
+    commit(`Added to day ${di + 1} of ${n} later week${n === 1 ? "" : "s"}${missing ? ` (${missing} had no day ${di + 1})` : ""}`, { weeks: ws });
+  };
+  const pasteExercise = (wi, di) => {
+    if (!mClipboard.ex) return;
+    const day = weeks[wi].days[di];
+    commit(`${mClipboard.ex.text || "Exercise"} pasted`, { weeks: setWeekDays(weeks, wi, weeks[wi].days.map((d, k) => k === di ? { ...day, exercises: [...day.exercises, mCloneEx(mClipboard.ex)] } : d)) });
   };
 
-  // ── Block-info handlers ────────────────────────────────────────────────
-  const updateBlock = (patch) => onPlanChange({ ...plan, ...patch });
+  // ── Block info ─────────────────────────────────────────────────────────
+  const updateBlock = (patch) => edit(patch, "block:" + Object.keys(patch).sort().join(","));
   const onBlockImage = async (file) => {
     if (!file) return;
     setUploadingBlockImage(true);
     try {
       const url = await uploadExerciseImage(file, `block-${athlete.id}`);
-      updateBlock({ blockImageUrl: url, blockImageFocus: plan?.blockImageFocus || "center" });
+      onPlanChange({ ...plan, blockImageUrl: url, blockImageFocus: plan?.blockImageFocus || "center" });
     } catch (err) {
       console.warn("Block image upload failed:", err);
       alert("Image upload failed. Please try again.");
-    } finally {
-      setUploadingBlockImage(false);
-    }
+    } finally { setUploadingBlockImage(false); }
   };
-  const onExerciseImage = async (file, exId, wi, di, ei) => {
+  const onExerciseImage = async (file, exId, wi, di) => {
     if (!file) return;
     setUploadingExImageId(exId);
     try {
       const url = await uploadExerciseImage(file, exId);
-      updateExercise(wi, di, ei, { imageUrl: url });
+      updateExercise(wi, di, exId, { imageUrl: url });
     } catch (err) {
       console.warn("Exercise image upload failed:", err);
       alert("Image upload failed. Please try again.");
-    } finally {
-      setUploadingExImageId(null);
-    }
+    } finally { setUploadingExImageId(null); }
   };
 
   // ── Publish ────────────────────────────────────────────────────────────
   const openPublish = () => { setPublishDraft([...published]); setShowPublish(true); };
-  const togglePublishWeek = (i) => {
-    setPublishDraft(prev => prev.includes(i) ? prev.filter(x => x !== i) : [...prev, i].sort((a, b) => a - b));
-  };
+  const togglePublishWeek = (i) => setPublishDraft(prev => prev.includes(i) ? prev.filter(x => x !== i) : [...prev, i].sort((a, b) => a - b));
   const confirmPublish = () => { onPublish(publishDraft); setShowPublish(false); };
 
-  // ── More-expand toggle helper ──────────────────────────────────────────
-  const toggleMore = (exId) => {
-    setExpandedMore(prev => {
-      const next = new Set(prev);
-      if (next.has(exId)) next.delete(exId); else next.add(exId);
-      return next;
-    });
+  // ── Shared pieces ──────────────────────────────────────────────────────
+  const exCount = (wk) => (wk.days || []).reduce((n, d) => n + (d.exercises || []).length, 0);
+  const sharedInto = (wk, di) => (wk?.days || []).flatMap((d, odi) => odi === di ? [] : (d.exercises || []).filter(e => Array.isArray(e.sharedDays) && e.sharedDays.includes(di)).map(e => ({ ex: e, fromDi: odi })));
+
+  const renderToast = () => undoToast && (
+    <div style={{ position: "fixed", bottom: "calc(84px + env(safe-area-inset-bottom, 0px))", left: "50%", transform: "translateX(-50%)", zIndex: 600, background: C.white, borderRadius: 24, padding: "10px 8px 10px 16px", display: "flex", alignItems: "center", gap: 12, boxShadow: "0 4px 14px rgba(0,0,0,0.3)", maxWidth: "92%", boxSizing: "border-box" }}>
+      <span style={{ ...mono, fontSize: 12, color: C.black, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{undoToast.msg}</span>
+      {(undoToast.kind === "exercise_delete" || (undoToast.kind === "snapshot" && undoToast.payload)) ? (
+        <button onClick={undo} style={{ ...mono, fontSize: 12, padding: "6px 14px", background: C.orange, border: "none", borderRadius: 16, color: "#fff", cursor: "pointer", flexShrink: 0 }}>Undo</button>
+      ) : <span style={{ width: 6 }} />}
+    </div>
+  );
+
+  const liveBanner = (wi) => isLiveWeek(wi) && (
+    <div style={{ ...mono, fontSize: 10, color: "#2aaa5e", background: "rgba(42,170,94,0.08)", border: "1px solid rgba(42,170,94,0.3)", borderRadius: 6, padding: "7px 10px", marginBottom: 10 }}>● Live week. {first} sees edits right away.</div>
+  );
+
+  const renderSheet = () => {
+    if (!sheet) return null;
+    const close = () => setSheet(null);
+    const run = (fn) => () => { close(); fn(); };
+    const { wi, di } = sheet;
+    const wk = weeks[wi];
+
+    if (sheet.type === "week" && wk) {
+      const later = weeks.length - wi - 1;
+      return (
+        <MSheet title={wk.label} sub={`${wk.days.length} day${wk.days.length === 1 ? "" : "s"} · ${exCount(wk)} exercises${isLiveWeek(wi) ? " · live" : ""}`} onClose={close}>
+          <MAction icon="⧉" label="Duplicate week…" sub="Make 1 or more copies, as drafts" onClick={() => setSheet({ type: "dup", wi, copies: 1, where: later ? "after" : "end" })} />
+          <MAction icon="↑" label="Move up" disabled={wi === 0} onClick={run(() => moveWeek(wi, -1))} />
+          <MAction icon="↓" label="Move down" disabled={wi === weeks.length - 1} onClick={run(() => moveWeek(wi, 1))} />
+          <MAction icon="✎" label="Rename" onClick={() => setSheet({ type: "rename", kind: "week", wi, value: wk.label })} />
+          <MAction icon={isLiveWeek(wi) ? "○" : "●"} label={isLiveWeek(wi) ? `Hide from ${first}` : `Make live for ${first}`} onClick={run(() => toggleLive(wi))} />
+          <MAction icon="🗑" label="Delete week" danger disabled={weeks.length <= 1} sub={weeks.length <= 1 ? "A plan needs at least one week" : undefined} onClick={run(() => deleteWeek(wi))} />
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "dup" && wk) {
+      const n = sheet.copies;
+      const later = weeks.length - wi - 1;
+      return (
+        <MSheet title={`Duplicate ${wk.label}`} sub="Copies start as drafts. Make them live when you're ready." onClose={close}
+          footer={<div style={{ display: "flex", gap: 8 }}>
+            <button onClick={close} style={mBtn(false)}>Cancel</button>
+            <button onClick={run(() => duplicateWeek(wi, n, sheet.where))} style={mBtn(true)}>Add {n} cop{n === 1 ? "y" : "ies"}</button>
+          </div>}>
+          <div style={mLabel()}>How many copies</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
+            <button onClick={() => setSheet({ ...sheet, copies: Math.max(1, n - 1) })} style={{ ...mDots(), fontSize: 20, padding: "6px 16px" }}>−</button>
+            <div style={{ ...bebas, fontSize: 26, minWidth: 30, textAlign: "center" }}>{n}</div>
+            <button onClick={() => setSheet({ ...sheet, copies: Math.min(8, n + 1) })} style={{ ...mDots(), fontSize: 20, padding: "6px 16px" }}>+</button>
+          </div>
+          <div style={mLabel()}>Where</div>
+          {[["after", `Right after ${wk.label}`, later ? `Later weeks move back by ${n}` : "Same as the end here"], ["end", "At the end of the plan", `After ${weeks[weeks.length - 1]?.label}`]].map(([k, l, s]) => (
+            <button key={k} onClick={() => setSheet({ ...sheet, where: k })}
+              style={{ width: "100%", textAlign: "left", marginBottom: 6, background: sheet.where === k ? "rgba(61,158,122,0.08)" : C.gray, border: `1px solid ${sheet.where === k ? C.orange : C.border}`, borderRadius: 8, padding: "11px 12px", cursor: "pointer" }}>
+              <div style={{ fontSize: 14, color: C.white }}>{sheet.where === k ? "◉" : "○"} {l}</div>
+              <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 2, marginLeft: 18 }}>{s}</div>
+            </button>
+          ))}
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "rename") {
+      const save = () => {
+        const v = (sheet.value || "").trim();
+        if (!v) return;
+        if (sheet.kind === "week") commit("Week renamed", { weeks: weeks.map((w, j) => j === wi ? { ...w, label: v } : w) });
+        else commit("Day renamed", { weeks: weeks.map((w, j) => j !== wi ? w : { ...w, days: w.days.map((d, k) => k === di ? { ...d, label: v } : d) }) });
+        close();
+      };
+      return (
+        <MSheet title={`Rename ${sheet.kind}`} onClose={close}
+          footer={<div style={{ display: "flex", gap: 8 }}><button onClick={close} style={mBtn(false)}>Cancel</button><button onClick={save} style={mBtn(true)}>Save</button></div>}>
+          <input autoFocus value={sheet.value} onChange={e => setSheet({ ...sheet, value: e.target.value })} onKeyDown={e => { if (e.key === "Enter") save(); }} style={mInput()} />
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "day" && wk?.days[di]) {
+      const d = wk.days[di];
+      const later = weeks.length - wi - 1;
+      return (
+        <MSheet title={`${d.label}`} sub={`${wk.label} · ${d.exercises.length} exercises`} onClose={close}>
+          <MAction icon="⧉" label="Duplicate day" sub="The copy goes right after it" onClick={run(() => duplicateDay(wi, di))} />
+          <MAction icon="↗" label="Copy to another week…" disabled={weeks.length < 2} onClick={() => setSheet({ type: "pickWeek", wi, di, move: false })} />
+          <MAction icon="→" label="Move to another week…" disabled={weeks.length < 2} onClick={() => setSheet({ type: "pickWeek", wi, di, move: true })} />
+          <MAction icon="⇉" label="Copy to every later week" sub={later ? `Adds it to the end of ${later} week${later === 1 ? "" : "s"}` : "This is the last week"} disabled={!later} onClick={run(() => copyDayToLaterWeeks(wi, di))} />
+          <MAction icon="⎘" label="Copy" sub="Paste it into any week, or another athlete" onClick={run(() => { setClip({ day: d }); queueUndoToast({ kind: "info", msg: `${d.label} copied` }); })} />
+          <MAction icon="↑" label="Move earlier" disabled={di === 0} onClick={run(() => moveDay(wi, di, -1))} />
+          <MAction icon="↓" label="Move later" disabled={di === wk.days.length - 1} onClick={run(() => moveDay(wi, di, 1))} />
+          <MAction icon="✎" label="Rename" onClick={() => setSheet({ type: "rename", kind: "day", wi, di, value: d.label })} />
+          <MAction icon="🗑" label="Delete day" danger disabled={wk.days.length <= 1} onClick={run(() => deleteDay(wi, di))} />
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "pickWeek" && wk?.days[di]) {
+      return (
+        <MSheet title={`${sheet.move ? "Move" : "Copy"} ${wk.days[di].label} to…`} sub="It goes at the end of that week" onClose={close}>
+          {weeks.map((w, ti) => ti === wi ? null : (
+            <MAction key={ti} icon={isLiveWeek(ti) ? "●" : "○"} label={w.label} sub={`${w.days.length} day${w.days.length === 1 ? "" : "s"}${isLiveWeek(ti) ? " · live" : ""}`} onClick={run(() => copyDayToWeek(wi, di, ti, sheet.move))} />
+          ))}
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "ex") {
+      const ex = wk?.days[di]?.exercises.find(e => e.id === sheet.exId);
+      if (!ex) return null;
+      const later = weeks.length - wi - 1;
+      return (
+        <MSheet title={ex.text || "Untitled exercise"} sub={`${wk.label} · ${wk.days[di].label}`} onClose={close}>
+          <MAction icon="✎" label="Edit" onClick={() => setSheet({ type: "edit", wi, di, exId: ex.id })} />
+          <MAction icon="⧉" label="Duplicate" onClick={run(() => duplicateExercise(wi, di, ex.id))} />
+          <MAction icon="→" label="Move to another day…" onClick={() => setSheet({ type: "pickDay", wi, di, exId: ex.id, move: true })} />
+          <MAction icon="↗" label="Copy to another day…" onClick={() => setSheet({ type: "pickDay", wi, di, exId: ex.id, move: false })} />
+          <MAction icon="⇉" label={`Add to day ${di + 1} of every later week`} disabled={!later} sub={later ? undefined : "This is the last week"} onClick={run(() => copyExerciseToLaterWeeks(wi, di, ex.id))} />
+          <MAction icon="⎘" label="Copy" sub="Paste it into any day" onClick={run(() => { setClip({ ex }); queueUndoToast({ kind: "info", msg: "Exercise copied" }); })} />
+          <MAction icon="🗑" label="Delete" danger onClick={run(() => deleteExercise(wi, di, ex.id))} />
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "pickDay") {
+      const ex = wk?.days[di]?.exercises.find(e => e.id === sheet.exId);
+      if (!ex) return null;
+      const order = [wi, ...weeks.map((_, k) => k).filter(k => k !== wi)];
+      return (
+        <MSheet title={`${sheet.move ? "Move" : "Copy"} to…`} sub={ex.text} onClose={close}>
+          {order.map(ti => (
+            <div key={ti} style={{ marginBottom: 8 }}>
+              <div style={{ ...mLabel(), marginTop: 6 }}>{weeks[ti].label}{ti === wi ? " (this week)" : ""}{isLiveWeek(ti) ? " · live" : ""}</div>
+              {weeks[ti].days.map((d, tdi) => (ti === wi && tdi === di) ? null : (
+                <MAction key={tdi} icon="›" label={d.label} sub={`${d.exercises.length} exercises`} onClick={run(() => sendExercise(wi, di, ex.id, ti, tdi, sheet.move))} />
+              ))}
+            </div>
+          ))}
+        </MSheet>
+      );
+    }
+
+    if (sheet.type === "edit") {
+      const ex = wk?.days[di]?.exercises.find(e => e.id === sheet.exId);
+      if (!ex) return null;
+      const k = (f) => `ex:${ex.id}:${f}`;
+      const up = (patch, f) => updateExercise(wi, di, ex.id, patch, k(f));
+      const isUploadingImg = uploadingExImageId === ex.id;
+      return (
+        <MSheet title="Edit exercise" sub={`${wk.label} · ${wk.days[di].label}`} onClose={close}
+          footer={<div style={{ display: "flex", gap: 8 }}>
+            <button onClick={run(() => deleteExercise(wi, di, ex.id))} style={{ ...mBtn(false), color: "#a05555" }}>Delete</button>
+            <button onClick={close} style={mBtn(true)}>Done</button>
+          </div>}>
+          <div style={{ marginBottom: 10 }}>
+            <div style={mLabel()}>Exercise</div>
+            <input value={ex.text || ""} onChange={e => up({ text: e.target.value }, "text")} placeholder="Exercise name" style={mInput()} />
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={mLabel()}>Sets / reps</div>
+            <input value={ex.sets || ""} onChange={e => up({ sets: e.target.value }, "sets")} placeholder="e.g. 3x8 @ 70%" style={{ ...mInput(), color: C.orange, ...mono }} />
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={mLabel()}>Notes</div>
+            <textarea value={ex.notes || ""} onChange={e => up({ notes: e.target.value }, "notes")} placeholder="Tap the mic on your keyboard to dictate. Markdown OK." rows={5}
+              style={{ ...mInput(), resize: "vertical", fontFamily: "inherit", lineHeight: 1.4 }} />
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={mLabel()}>Category</div>
+            <select value={ALL_CATEGORIES.includes(ex.category) ? ex.category : "Other"} onChange={e => updateExercise(wi, di, ex.id, { category: e.target.value })} style={mInput()}>
+              {ALL_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={mLabel()}>Video URL</div>
+            <input value={ex.videoUrl || ""} onChange={e => up({ videoUrl: e.target.value }, "videoUrl")} placeholder="YouTube, Google Drive, etc." style={{ ...mInput(), fontSize: 14, ...mono }} />
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            <div style={mLabel()}>Alternation (A/B weeks)</div>
+            <button onClick={() => updateExercise(wi, di, ex.id, { type: ex.type === "alternating" ? undefined : "alternating" })}
+              style={{ width: "100%", ...mono, fontSize: 11, padding: "10px", background: ex.type === "alternating" ? "rgba(91,127,166,0.15)" : "none", border: `1px solid ${ex.type === "alternating" ? "#5b7fa6" : C.border}`, borderRadius: 6, color: ex.type === "alternating" ? "#5b7fa6" : C.muted, cursor: "pointer" }}>
+              {ex.type === "alternating" ? "✓ Alternating" : "Mark as alternating"}
+            </button>
+          </div>
+          <div style={{ marginBottom: 4 }}>
+            <div style={mLabel()}>Image</div>
+            {ex.imageUrl && <img src={ex.imageUrl} alt={ex.text} style={{ width: "100%", borderRadius: 6, maxHeight: 200, objectFit: "cover", marginBottom: 8 }} />}
+            <div style={{ display: "flex", gap: 8 }}>
+              <label style={{ flex: 1, textAlign: "center", ...mono, fontSize: 11, padding: "10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer" }}>
+                {isUploadingImg ? "Uploading…" : ex.imageUrl ? "Replace" : "Upload"}
+                <input type="file" accept="image/*" style={{ display: "none" }} onChange={e => onExerciseImage(e.target.files?.[0], ex.id, wi, di)} />
+              </label>
+              {ex.imageUrl && <button onClick={() => updateExercise(wi, di, ex.id, { imageUrl: "" })} style={{ ...mono, fontSize: 11, padding: "10px 14px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: "#a05555", cursor: "pointer" }}>Clear</button>}
+            </div>
+          </div>
+        </MSheet>
+      );
+    }
+    return null;
   };
 
-  // ── Header chrome ──────────────────────────────────────────────────────
-  const Header = ({ title, onBack, right = null }) => (
-    <div style={{ position: "sticky", top: 0, zIndex: 10, background: C.black, borderBottom: `1px solid ${C.border}`, padding: "10px 12px", display: "flex", alignItems: "center", gap: 8 }}>
-      {onBack ? (
-        <button onClick={onBack} style={{ ...mono, fontSize: 14, padding: "8px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.white, cursor: "pointer" }}>‹</button>
-      ) : <div style={{ width: 34 }} />}
-      <div style={{ flex: 1, ...bebas, fontSize: 18, letterSpacing: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{title}</div>
-      {right}
-    </div>
-  );
-
-  // ── Undo toast (rendered at root so it persists across views) ──────────
-  const UndoToast = () => undoToast && (
-    <div style={{ position: "fixed", bottom: 16, left: "50%", transform: "translateX(-50%)", zIndex: 600, background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 24, padding: "10px 8px 10px 16px", display: "flex", alignItems: "center", gap: 12, boxShadow: "0 4px 12px rgba(0,0,0,0.4)", maxWidth: "90%" }}>
-      <span style={{ ...mono, fontSize: 12, color: C.white }}>Deleted</span>
-      <button onClick={undoExerciseDelete} style={{ ...mono, fontSize: 12, padding: "6px 14px", background: "rgba(224,122,58,0.15)", border: `1px solid ${C.orange}`, borderRadius: 16, color: C.orange, cursor: "pointer", fontWeight: 600 }}>Undo</button>
-    </div>
-  );
-
-  // ── Render: weeks ──────────────────────────────────────────────────────
+  // ── Render: plan outline ───────────────────────────────────────────────
   if (view === "weeks") {
     return (
       <div style={{ display: "flex", flexDirection: "column", height: "100%", background: C.black, color: C.white }}>
-        <Header title={athlete.name} right={athlete.id !== TEMPLATE_CREATOR_ID && (
+        <MHeader title={athlete.name} sub={`${weeks.length} week${weeks.length === 1 ? "" : "s"} · ${published.length} live`} right={athlete.id !== TEMPLATE_CREATOR_ID && (
           <button onClick={openPublish} style={{ ...mono, fontSize: 11, padding: "8px 12px", background: C.orange, border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}>Publish ↗</button>
         )} />
-        <div style={{ flex: 1, overflowY: "auto", padding: "12px" }}>
-
+        <div style={{ flex: 1, overflowY: "auto", padding: "12px 12px 90px" }}>
           {/* Block Info — collapsible */}
           <div style={{ marginBottom: 14, background: C.gray, border: `1px solid ${C.border}`, borderRadius: 8, overflow: "hidden" }}>
             <button onClick={() => setShowBlockInfo(v => !v)}
@@ -2602,282 +2974,253 @@ function MobileCoachPlanEditor({ athlete, plan, onPlanChange, onPublish, sharedW
               </div>
             )}
           </div>
-
-          <div style={{ marginBottom: 10, ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1 }}>{weeks.length} Week{weeks.length !== 1 ? "s" : ""}</div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+            <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1 }}>Weeks</div>
+            {weeks.length > 1 && (
+              <button onClick={() => setReorderWeeks(v => !v)} style={{ ...mono, fontSize: 11, padding: "6px 10px", background: reorderWeeks ? "rgba(61,158,122,0.12)" : "none", border: `1px solid ${reorderWeeks ? C.orange : C.border}`, borderRadius: 6, color: reorderWeeks ? C.orange : C.muted, cursor: "pointer" }}>{reorderWeeks ? "Done" : "Reorder"}</button>
+            )}
+          </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {weeks.map((wk, wi) => (
-              <button key={wi} onClick={() => { setWeekIdx(wi); setView("days"); }}
-                style={{ width: "100%", textAlign: "left", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 8, padding: "14px 16px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                <div>
-                  <div style={{ fontSize: 15, fontWeight: 500, color: C.white, marginBottom: 4 }}>{wk.label}</div>
-                  <div style={{ display: "flex", gap: 10, ...mono, fontSize: 10, color: C.muted }}>
-                    <span>{wk.days.length} day{wk.days.length !== 1 ? "s" : ""}</span>
-                    {published.includes(wi) && <span style={{ color: "#2aaa5e" }}>● live</span>}
+              <div key={wi} onClick={reorderWeeks ? undefined : () => { setWeekIdx(wi); setView("days"); setReorderDays(false); }}
+                style={{ background: C.gray, border: `1px solid ${isLiveWeek(wi) ? "rgba(42,170,94,0.45)" : C.border}`, borderRadius: 10, padding: "12px 12px 12px 14px", cursor: reorderWeeks ? "default" : "pointer", display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <span style={{ fontSize: 15, fontWeight: 600, color: C.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{wk.label}</span>
+                    <span style={{ ...mono, fontSize: 9, padding: "2px 6px", borderRadius: 4, flexShrink: 0, color: isLiveWeek(wi) ? "#2aaa5e" : C.muted, background: isLiveWeek(wi) ? "rgba(42,170,94,0.1)" : C.gray2 }}>{isLiveWeek(wi) ? "● Live" : "Draft"}</span>
+                  </div>
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                    {wk.days.map((d, di) => (
+                      <span key={di} style={{ ...mono, fontSize: 9, padding: "2px 6px", borderRadius: 4, background: C.gray2, color: d.exercises.length ? C.white : C.muted }}>D{di + 1} · {d.exercises.length}</span>
+                    ))}
                   </div>
                 </div>
-                <span style={{ ...mono, fontSize: 18, color: C.muted }}>›</span>
-              </button>
+                {reorderWeeks ? (
+                  <>
+                    <button onClick={() => moveWeek(wi, -1)} disabled={wi === 0} style={mArrow(wi === 0)}>↑</button>
+                    <button onClick={() => moveWeek(wi, 1)} disabled={wi === weeks.length - 1} style={mArrow(wi === weeks.length - 1)}>↓</button>
+                  </>
+                ) : (
+                  <button onClick={e => { e.stopPropagation(); setSheet({ type: "week", wi }); }} aria-label={`${wk.label} actions`} style={mDots()}>⋯</button>
+                )}
+              </div>
             ))}
           </div>
           <button onClick={addWeek} style={{ width: "100%", marginTop: 12, ...mono, fontSize: 12, padding: "14px", background: "none", border: `1px dashed ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>+ Add Week</button>
+          <div style={{ ...mono, fontSize: 10, color: C.muted, textAlign: "center", marginTop: 12 }}>Tap ⋯ on a week to duplicate, move, rename or publish it.</div>
         </div>
 
         {showPublish && (
-          <div onClick={() => setShowPublish(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 500, display: "flex", alignItems: "flex-end" }}>
-            <div onClick={e => e.stopPropagation()} style={{ width: "100%", background: C.gray2, borderTop: `1px solid ${C.border}`, borderRadius: "12px 12px 0 0", padding: "20px 16px calc(16px + env(safe-area-inset-bottom, 0px))", maxHeight: "80vh", display: "flex", flexDirection: "column", boxSizing: "border-box" }}>
-              <div style={{ ...bebas, fontSize: 20, marginBottom: 6, flexShrink: 0 }}>Publish Weeks</div>
-              <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 14, flexShrink: 0 }}>Select which weeks the athlete can see.</div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 12, overflowY: "auto", flex: 1, minHeight: 0 }}>
-                {weeks.map((wk, i) => {
-                  const isOn = publishDraft.includes(i);
-                  return (
-                    <button key={i} onClick={() => togglePublishWeek(i)} style={{ flexShrink: 0, width: "100%", textAlign: "left", background: isOn ? "rgba(61,158,122,0.08)" : C.gray, border: `1px solid ${isOn ? "#3d9e7a" : C.border}`, borderRadius: 6, padding: "12px 14px", color: C.white, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                      <span style={{ fontSize: 14 }}>{wk.label}</span>
-                      <span style={{ ...mono, fontSize: 12, color: isOn ? "#3d9e7a" : C.muted }}>{isOn ? "✓" : "○"}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div style={{ display: "flex", gap: 8, flexShrink: 0, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
-                <button onClick={() => setShowPublish(false)} style={{ flex: 1, ...mono, fontSize: 12, padding: "12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer" }}>Cancel</button>
-                <button onClick={confirmPublish} style={{ flex: 2, ...mono, fontSize: 12, padding: "12px", background: C.orange, border: "none", borderRadius: 6, color: "#fff", cursor: "pointer" }}>Publish {publishDraft.length}</button>
-              </div>
+          <MSheet title="Publish weeks" sub="Pick which weeks the athlete can see." onClose={() => setShowPublish(false)}
+            footer={<div style={{ display: "flex", gap: 8, paddingTop: 2, borderTop: `1px solid ${C.border}` }}>
+              <button onClick={() => setShowPublish(false)} style={mBtn(false)}>Cancel</button>
+              <button onClick={confirmPublish} style={mBtn(true)}>Publish {publishDraft.length}</button>
+            </div>}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {weeks.map((wk, i) => {
+                const isOn = publishDraft.includes(i);
+                return (
+                  <button key={i} onClick={() => togglePublishWeek(i)} style={{ flexShrink: 0, width: "100%", textAlign: "left", background: isOn ? "rgba(61,158,122,0.08)" : C.gray, border: `1px solid ${isOn ? "#3d9e7a" : C.border}`, borderRadius: 6, padding: "12px 14px", color: C.white, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 14 }}>{wk.label}</span>
+                    <span style={{ ...mono, fontSize: 12, color: isOn ? "#3d9e7a" : C.muted }}>{isOn ? "✓" : "○"}</span>
+                  </button>
+                );
+              })}
             </div>
-          </div>
+          </MSheet>
         )}
-        <UndoToast />
+        {renderSheet()}
+        {renderToast()}
       </div>
     );
   }
 
-  // ── Render: days within selected week ──────────────────────────────────
+  // ── Render: one week ───────────────────────────────────────────────────
   if (view === "days") {
     const wk = weeks[weekIdx];
     if (!wk) { setView("weeks"); return null; }
     return (
       <div style={{ display: "flex", flexDirection: "column", height: "100%", background: C.black, color: C.white }}>
-        <Header title={wk.label} onBack={() => setView("weeks")}
-          right={<button onClick={() => deleteWeek(weekIdx)} title="Delete week" style={{ ...mono, fontSize: 14, padding: "8px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: "#a05555", cursor: "pointer" }}>✕</button>} />
-        <div style={{ flex: 1, overflowY: "auto", padding: "12px" }}>
-          {published.includes(weekIdx) && <div style={{ ...mono, fontSize: 10, color: "#2aaa5e", marginBottom: 12 }}>● live to athlete</div>}
-          <button onClick={() => setArranging(true)}
-            style={{ width: "100%", marginBottom: 10, ...mono, fontSize: 12, padding: "12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>⇄ Arrange days (drag exercises between days)</button>
+        <MHeader title={wk.label} sub={`${athlete.name} · week ${weekIdx + 1} of ${weeks.length}`} onBack={() => { setReorderDays(false); setView("weeks"); }}
+          right={<button onClick={() => setSheet({ type: "week", wi: weekIdx })} aria-label="Week actions" style={mDots()}>⋯</button>} />
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "8px 12px", borderBottom: `1px solid ${C.border}` }}>
+          <button disabled={weekIdx === 0} onClick={() => setWeekIdx(weekIdx - 1)} style={mArrow(weekIdx === 0)}>‹ {weeks[weekIdx - 1]?.label || "Prev"}</button>
+          {wk.days.length > 1 && <button onClick={() => setReorderDays(v => !v)} style={{ ...mArrow(false), color: reorderDays ? C.orange : C.muted, borderColor: reorderDays ? C.orange : C.border }}>{reorderDays ? "Done" : "Reorder"}</button>}
+          <button disabled={weekIdx === weeks.length - 1} onClick={() => setWeekIdx(weekIdx + 1)} style={mArrow(weekIdx === weeks.length - 1)}>{weeks[weekIdx + 1]?.label || "Next"} ›</button>
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: "12px 12px 90px" }}>
+          {liveBanner(weekIdx)}
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {wk.days.map((day, di) => {
-              const preview = day.exercises.slice(0, 2).map(e => e.text).join(", ");
+              const shared = sharedInto(wk, di);
               return (
-                <button key={di} onClick={() => { setDayIdx(di); setView("day"); setReorderMode(false); }}
-                  style={{ width: "100%", textAlign: "left", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 8, padding: "14px 16px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                  <div style={{ flex: 1, overflow: "hidden" }}>
-                    <div style={{ fontSize: 15, fontWeight: 500, color: C.white, marginBottom: 4 }}>{day.label}</div>
-                    <div style={{ display: "flex", gap: 10, ...mono, fontSize: 10, color: C.muted, alignItems: "center" }}>
-                      <span>{day.exercises.length} ex</span>
-                      {preview && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>{preview}</span>}
+                <div key={di} onClick={reorderDays ? undefined : () => { setDayIdx(di); setView("day"); setReorderMode(false); }}
+                  style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 12px 12px 14px", cursor: reorderDays ? "default" : "pointer" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 15, fontWeight: 600, color: C.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{day.label}</div>
+                      <div style={{ ...mono, fontSize: 10, color: C.muted }}>{day.exercises.length} exercise{day.exercises.length === 1 ? "" : "s"}{shared.length ? ` · +${shared.length} shared` : ""}</div>
                     </div>
+                    {reorderDays ? (
+                      <>
+                        <button onClick={() => moveDay(weekIdx, di, -1)} disabled={di === 0} style={mArrow(di === 0)}>↑</button>
+                        <button onClick={() => moveDay(weekIdx, di, 1)} disabled={di === wk.days.length - 1} style={mArrow(di === wk.days.length - 1)}>↓</button>
+                      </>
+                    ) : (
+                      <button onClick={e => { e.stopPropagation(); setSheet({ type: "day", wi: weekIdx, di }); }} aria-label={`${day.label} actions`} style={mDots()}>⋯</button>
+                    )}
                   </div>
-                  <span style={{ ...mono, fontSize: 18, color: C.muted }}>›</span>
-                </button>
+                  {!reorderDays && day.exercises.length > 0 && (
+                    <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 3 }}>
+                      {day.exercises.map((ex, ei) => (
+                        <div key={ex.id || ei} style={{ display: "flex", gap: 8, fontSize: 12, lineHeight: 1.35 }}>
+                          <span style={{ color: C.white, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.text || "Untitled exercise"}</span>
+                          {ex.sets && <span style={{ ...mono, fontSize: 10, color: C.orange, flexShrink: 0, maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.sets}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
-          <button onClick={() => addDay(weekIdx)} style={{ width: "100%", marginTop: 12, ...mono, fontSize: 12, padding: "14px", background: "none", border: `1px dashed ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>+ Add Day</button>
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <button onClick={() => addDay(weekIdx)} style={{ flex: 1, ...mono, fontSize: 12, padding: "14px", background: "none", border: `1px dashed ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>+ Add Day</button>
+            {mClipboard.day && <button onClick={() => pasteDay(weekIdx)} style={{ flex: 1, ...mono, fontSize: 12, padding: "14px", background: "none", border: `1px dashed ${C.orange}`, borderRadius: 8, color: C.orange, cursor: "pointer", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Paste {mClipboard.day.label}</button>}
+          </div>
+          <button onClick={() => setArranging(true)}
+            style={{ width: "100%", marginTop: 8, ...mono, fontSize: 12, padding: "12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 8, color: C.muted, cursor: "pointer" }}>⇄ Arrange days (drag exercises between days)</button>
         </div>
         {arranging && (
-          <WeekArranger days={wk.days} weekIdx={weekIdx} weekLabel={wk.label} isLive={published.includes(weekIdx)}
+          <WeekArranger days={wk.days} weekIdx={weekIdx} weekLabel={wk.label} isLive={isLiveWeek(weekIdx)}
             athleteName={athlete?.name} progress={athleteProgress} mobile
-            onSave={(days) => updateWeek(weekIdx, days)} onClose={() => setArranging(false)} />
+            onSave={(days) => commit("Days arranged", { weeks: setWeekDays(weeks, weekIdx, days) })} onClose={() => setArranging(false)} />
         )}
-        <UndoToast />
+        {renderSheet()}
+        {renderToast()}
       </div>
     );
   }
 
-  // ── Render: a single day ────────────────────────────────────────────────
+  // ── Render: one day ────────────────────────────────────────────────────
   if (view === "day") {
     const wk = weeks[weekIdx];
     const day = wk?.days[dayIdx];
     if (!day) { setView("days"); return null; }
-
+    const shared = sharedInto(wk, dayIdx);
     return (
       <div style={{ display: "flex", flexDirection: "column", height: "100%", background: C.black, color: C.white }}>
-        <Header title={`${wk.label} · ${day.label}`} onBack={() => { setReorderMode(false); setView("days"); }}
-          right={
-            <div style={{ display: "flex", gap: 6 }}>
-              {day.exercises.length >= 2 && (
-                <button onClick={() => setReorderMode(v => !v)}
-                  style={{ ...mono, fontSize: 11, padding: "8px 10px", background: reorderMode ? "rgba(224,122,58,0.15)" : "none", border: `1px solid ${reorderMode ? C.orange : C.border}`, borderRadius: 6, color: reorderMode ? C.orange : C.muted, cursor: "pointer" }}>
-                  {reorderMode ? "Done" : "Reorder"}
-                </button>
-              )}
-              {!reorderMode && (
-                <button onClick={() => deleteDay(weekIdx, dayIdx)} title="Delete day"
-                  style={{ ...mono, fontSize: 14, padding: "8px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: "#a05555", cursor: "pointer" }}>✕</button>
-              )}
-            </div>
-          } />
-        <div style={{ flex: 1, overflowY: "auto", padding: "12px 12px 80px" }}>
-          {/* Day label editable (hidden in reorder mode for focus) */}
+        <MHeader title={day.label} sub={`${wk.label} · ${athlete.name}`} onBack={() => { setReorderMode(false); setView("days"); }}
+          right={<div style={{ display: "flex", gap: 6 }}>
+            {day.exercises.length >= 2 && (
+              <button onClick={() => setReorderMode(v => !v)} style={{ ...mono, fontSize: 11, padding: "8px 10px", background: reorderMode ? "rgba(61,158,122,0.12)" : "none", border: `1px solid ${reorderMode ? C.orange : C.border}`, borderRadius: 6, color: reorderMode ? C.orange : C.muted, cursor: "pointer" }}>{reorderMode ? "Done" : "Reorder"}</button>
+            )}
+            <button onClick={() => setSheet({ type: "day", wi: weekIdx, di: dayIdx })} aria-label="Day actions" style={mDots()}>⋯</button>
+          </div>} />
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "8px 12px", borderBottom: `1px solid ${C.border}` }}>
+          <button disabled={dayIdx === 0} onClick={() => { setDayIdx(dayIdx - 1); setReorderMode(false); }} style={mArrow(dayIdx === 0)}>‹ {wk.days[dayIdx - 1]?.label || "Prev"}</button>
+          <span style={{ ...mono, fontSize: 10, color: C.muted, alignSelf: "center" }}>day {dayIdx + 1} of {wk.days.length}</span>
+          <button disabled={dayIdx === wk.days.length - 1} onClick={() => { setDayIdx(dayIdx + 1); setReorderMode(false); }} style={mArrow(dayIdx === wk.days.length - 1)}>{wk.days[dayIdx + 1]?.label || "Next"} ›</button>
+        </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: "12px 12px 90px" }}>
+          {liveBanner(weekIdx)}
           {!reorderMode && (
-            <div style={{ marginBottom: 14 }}>
-              <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 4 }}>Day Label</div>
-              <input value={day.label} onChange={e => updateDay(weekIdx, dayIdx, { ...day, label: e.target.value })}
-                style={{ width: "100%", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 14, outline: "none" }} />
+            <div style={{ marginBottom: 12 }}>
+              <div style={mLabel()}>Day label</div>
+              <input value={day.label} onChange={e => updateDayFields(weekIdx, dayIdx, { label: e.target.value }, `day:${weekIdx}:${dayIdx}:label`)} style={mInput()} />
             </div>
           )}
 
-          {/* Exercise list */}
           {day.exercises.length === 0 ? (
-            <div style={{ ...mono, fontSize: 11, color: C.muted, textAlign: "center", padding: "30px 0" }}>
-              No exercises yet. Tap + Add Exercise below.
-            </div>
-          ) : reorderMode ? (
-            /* Reorder mode: thin rows with up/down arrows */
-            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {day.exercises.map((ex, ei) => (
-                <div key={ex.id || ei} style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", display: "flex", alignItems: "center", gap: 10 }}>
-                  <div style={{ flex: 1, fontSize: 13, color: C.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.text || "(untitled)"}</div>
-                  <button onClick={() => moveExercise(weekIdx, dayIdx, ei, -1)} disabled={ei === 0}
-                    style={{ ...mono, fontSize: 16, padding: "6px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: ei === 0 ? C.gray3 : C.white, cursor: ei === 0 ? "default" : "pointer", lineHeight: 1 }}>↑</button>
-                  <button onClick={() => moveExercise(weekIdx, dayIdx, ei, 1)} disabled={ei === day.exercises.length - 1}
-                    style={{ ...mono, fontSize: 16, padding: "6px 10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: ei === day.exercises.length - 1 ? C.gray3 : C.white, cursor: ei === day.exercises.length - 1 ? "default" : "pointer", lineHeight: 1 }}>↓</button>
-                </div>
-              ))}
-            </div>
+            <div style={{ ...mono, fontSize: 11, color: C.muted, textAlign: "center", padding: "30px 0" }}>No exercises yet. Tap + Add Exercise below.</div>
           ) : (
-            /* Normal mode: full editable cards with More expand */
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {day.exercises.map((ex, ei) => {
-                const moreOpen = expandedMore.has(ex.id);
-                const isUploadingImg = uploadingExImageId === ex.id;
-                return (
-                  <div key={ex.id || ei} style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 8, padding: "12px 14px" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8, marginBottom: 8 }}>
-                      <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1 }}>Exercise {ei + 1}</div>
-                      <button onClick={() => deleteExerciseWithUndo(weekIdx, dayIdx, ei)}
-                        style={{ ...mono, fontSize: 14, padding: "4px 8px", background: "none", border: "none", color: "#a05555", cursor: "pointer", lineHeight: 1 }}>🗑</button>
-                    </div>
-                    <div style={{ marginBottom: 8 }}>
-                      <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>EXERCISE</div>
-                      <input value={ex.text || ""} onChange={e => updateExercise(weekIdx, dayIdx, ei, { text: e.target.value })}
-                        placeholder="Exercise name"
-                        style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 14, outline: "none" }} />
-                    </div>
-                    <div style={{ marginBottom: 8 }}>
-                      <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>SETS / REPS</div>
-                      <input value={ex.sets || ""} onChange={e => updateExercise(weekIdx, dayIdx, ei, { sets: e.target.value })}
-                        placeholder="e.g. 3x8 @ 70%"
-                        style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.orange, fontSize: 13, outline: "none", ...mono }} />
-                    </div>
-                    <div style={{ marginBottom: 8 }}>
-                      <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>CATEGORY</div>
-                      <select value={ALL_CATEGORIES.includes(ex.category) ? ex.category : "Other"} onChange={e => updateExercise(weekIdx, dayIdx, ei, { category: e.target.value })}
-                        style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 13, outline: "none" }}>
-                        {ALL_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                      </select>
-                    </div>
-                    <div style={{ marginBottom: 8 }}>
-                      <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>NOTES</div>
-                      <textarea value={ex.notes || ""} onChange={e => updateExercise(weekIdx, dayIdx, ei, { notes: e.target.value })}
-                        placeholder="Optional. Markdown OK."
-                        rows={3}
-                        style={{ width: "100%", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 13, outline: "none", resize: "vertical", fontFamily: "inherit" }} />
-                    </div>
-
-                    {/* More expand */}
-                    <button onClick={() => toggleMore(ex.id)}
-                      style={{ width: "100%", ...mono, fontSize: 10, padding: "8px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer", textTransform: "uppercase", letterSpacing: 1 }}>
-                      {moreOpen ? "▲ Less" : "▼ More"}
-                    </button>
-                    {moreOpen && (
-                      <div style={{ marginTop: 10, padding: "12px", background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 6, display: "flex", flexDirection: "column", gap: 10 }}>
-                        <div>
-                          <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>VIDEO URL</div>
-                          <input value={ex.videoUrl || ""} onChange={e => updateExercise(weekIdx, dayIdx, ei, { videoUrl: e.target.value })}
-                            placeholder="YouTube, Google Drive, etc."
-                            style={{ width: "100%", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 12, outline: "none", ...mono }} />
-                        </div>
-                        <div>
-                          <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>ALTERNATION (A/B WEEKS)</div>
-                          <button onClick={() => updateExercise(weekIdx, dayIdx, ei, { type: ex.type === "alternating" ? undefined : "alternating" })}
-                            style={{ width: "100%", ...mono, fontSize: 11, padding: "10px", background: ex.type === "alternating" ? "rgba(91,127,166,0.15)" : "none", border: `1px solid ${ex.type === "alternating" ? "#5b7fa6" : C.border}`, borderRadius: 6, color: ex.type === "alternating" ? "#5b7fa6" : C.muted, cursor: "pointer" }}>
-                            {ex.type === "alternating" ? "✓ Alternating" : "Mark as alternating"}
-                          </button>
-                        </div>
-                        <div>
-                          <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>IMAGE</div>
-                          {ex.imageUrl && (
-                            <img src={ex.imageUrl} alt={ex.text} style={{ width: "100%", borderRadius: 6, maxHeight: 200, objectFit: "cover", marginBottom: 8 }} />
-                          )}
-                          <div style={{ display: "flex", gap: 8 }}>
-                            <label style={{ flex: 1, textAlign: "center", ...mono, fontSize: 11, padding: "10px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer" }}>
-                              {isUploadingImg ? "Uploading…" : ex.imageUrl ? "Replace" : "Upload"}
-                              <input type="file" accept="image/*" style={{ display: "none" }} onChange={e => onExerciseImage(e.target.files?.[0], ex.id, weekIdx, dayIdx, ei)} />
-                            </label>
-                            {ex.imageUrl && (
-                              <button onClick={() => updateExercise(weekIdx, dayIdx, ei, { imageUrl: "" })}
-                                style={{ ...mono, fontSize: 11, padding: "10px 14px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: "#a05555", cursor: "pointer" }}>Clear</button>
-                            )}
-                          </div>
-                        </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {day.exercises.map((ex, ei) => (
+                <div key={ex.id || ei} onClick={reorderMode ? undefined : () => setSheet({ type: "edit", wi: weekIdx, di: dayIdx, exId: ex.id })}
+                  style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 8, padding: "10px 8px 10px 12px", display: "flex", alignItems: "center", gap: 8, cursor: reorderMode ? "default" : "pointer" }}>
+                  <span style={{ ...mono, fontSize: 10, color: C.muted, width: 16, flexShrink: 0 }}>{ei + 1}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, color: C.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.text || "Untitled exercise"}</div>
+                    {(ex.sets || ex.notes) && (
+                      <div style={{ display: "flex", gap: 8, marginTop: 2, minWidth: 0 }}>
+                        {ex.sets && <span style={{ ...mono, fontSize: 11, color: C.orange, flexShrink: 0, maxWidth: "50%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.sets}</span>}
+                        {ex.notes && <span style={{ fontSize: 11, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.notes}</span>}
+                      </div>
+                    )}
+                    {(ex.sharedDays?.length > 0 || ex.type === "alternating" || ex.videoUrl || ex.imageUrl) && (
+                      <div style={{ ...mono, fontSize: 9, color: C.purple, marginTop: 2 }}>
+                        {[ex.sharedDays?.length > 0 && `also on ${ex.sharedDays.map(x => wk.days[x]?.label).filter(Boolean).join(", ")}`, ex.type === "alternating" && "A/B", ex.videoUrl && "video", ex.imageUrl && "image"].filter(Boolean).join(" · ")}
                       </div>
                     )}
                   </div>
-                );
-              })}
+                  {reorderMode ? (
+                    <>
+                      <button onClick={() => moveExercise(weekIdx, dayIdx, ei, -1)} disabled={ei === 0} style={mArrow(ei === 0)}>↑</button>
+                      <button onClick={() => moveExercise(weekIdx, dayIdx, ei, 1)} disabled={ei === day.exercises.length - 1} style={mArrow(ei === day.exercises.length - 1)}>↓</button>
+                    </>
+                  ) : (
+                    <button onClick={e => { e.stopPropagation(); setSheet({ type: "ex", wi: weekIdx, di: dayIdx, exId: ex.id }); }} aria-label="Exercise actions" style={mDots()}>⋯</button>
+                  )}
+                </div>
+              ))}
             </div>
+          )}
+
+          {shared.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <div style={mLabel()}>Also on this day ({first} picks the day)</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {shared.map(({ ex, fromDi }) => (
+                  <div key={ex.id} onClick={() => { setDayIdx(fromDi); setReorderMode(false); }}
+                    style={{ background: "none", border: `1px dashed ${C.purple}`, borderRadius: 8, padding: "10px 12px", cursor: "pointer" }}>
+                    <div style={{ fontSize: 13, color: C.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ex.text || "Untitled exercise"}</div>
+                    <div style={{ ...mono, fontSize: 10, color: C.purple, marginTop: 2 }}>Lives on {wk.days[fromDi]?.label}. Tap to edit it there.</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!reorderMode && mClipboard.ex && (
+            <button onClick={() => pasteExercise(weekIdx, dayIdx)} style={{ width: "100%", marginTop: 10, ...mono, fontSize: 12, padding: "12px", background: "none", border: `1px dashed ${C.orange}`, borderRadius: 8, color: C.orange, cursor: "pointer", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Paste {mClipboard.ex.text || "exercise"}</button>
           )}
         </div>
 
-        {/* Pinned bottom Add Exercise button (hidden in reorder mode) */}
         {!reorderMode && (
-          <div style={{ position: "sticky", bottom: 0, padding: "10px 12px", background: C.black, borderTop: `1px solid ${C.border}` }}>
+          <div style={{ position: "sticky", bottom: 0, padding: "10px 12px calc(10px + env(safe-area-inset-bottom, 0px))", background: C.black, borderTop: `1px solid ${C.border}` }}>
             <button onClick={() => { setDraftEx({ text: "", sets: "", category: "Strength", notes: "" }); setShowAddSheet(true); }}
-              style={{ width: "100%", ...mono, fontSize: 13, padding: "14px", background: C.orange, border: "none", borderRadius: 8, color: "#fff", cursor: "pointer", fontWeight: 500 }}>
-              + Add Exercise
-            </button>
+              style={{ width: "100%", ...mono, fontSize: 13, padding: "14px", background: C.orange, border: "none", borderRadius: 8, color: "#fff", cursor: "pointer" }}>+ Add Exercise</button>
           </div>
         )}
 
-        {/* Add-exercise slide-up sheet */}
         {showAddSheet && (
-          <div onClick={() => setShowAddSheet(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 500, display: "flex", alignItems: "flex-end" }}>
-            <div onClick={e => e.stopPropagation()} style={{ width: "100%", background: C.gray2, borderTop: `1px solid ${C.border}`, borderRadius: "12px 12px 0 0", padding: "20px 16px", maxHeight: "90vh", overflowY: "auto" }}>
-              <div style={{ ...bebas, fontSize: 20, marginBottom: 14 }}>Add Exercise</div>
-              <div style={{ marginBottom: 10 }}>
-                <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>EXERCISE</div>
-                <input value={draftEx.text} onChange={e => setDraftEx(d => ({ ...d, text: e.target.value }))} autoFocus
-                  placeholder="Exercise name"
-                  style={{ width: "100%", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 14, outline: "none" }} />
-              </div>
-              <div style={{ marginBottom: 10 }}>
-                <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>SETS / REPS</div>
-                <input value={draftEx.sets} onChange={e => setDraftEx(d => ({ ...d, sets: e.target.value }))}
-                  placeholder="e.g. 3x8 @ 70%"
-                  style={{ width: "100%", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.orange, fontSize: 13, outline: "none", ...mono }} />
-              </div>
-              <div style={{ marginBottom: 10 }}>
-                <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>CATEGORY</div>
-                <select value={ALL_CATEGORIES.includes(draftEx.category) ? draftEx.category : "Other"} onChange={e => setDraftEx(d => ({ ...d, category: e.target.value }))}
-                  style={{ width: "100%", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 13, outline: "none" }}>
-                  {ALL_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
-              </div>
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 4 }}>NOTES</div>
-                <textarea value={draftEx.notes} onChange={e => setDraftEx(d => ({ ...d, notes: e.target.value }))}
-                  placeholder="Optional. Markdown OK." rows={3}
-                  style={{ width: "100%", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 6, padding: "10px 12px", color: C.white, fontSize: 13, outline: "none", resize: "vertical", fontFamily: "inherit" }} />
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button onClick={() => setShowAddSheet(false)} style={{ flex: 1, ...mono, fontSize: 12, padding: "12px", background: "none", border: `1px solid ${C.border}`, borderRadius: 6, color: C.muted, cursor: "pointer" }}>Cancel</button>
-                <button onClick={addExerciseFromSheet} disabled={!draftEx.text.trim()}
-                  style={{ flex: 2, ...mono, fontSize: 12, padding: "12px", background: draftEx.text.trim() ? C.orange : C.gray3, border: "none", borderRadius: 6, color: "#fff", cursor: draftEx.text.trim() ? "pointer" : "default" }}>Add</button>
-              </div>
+          <MSheet title="Add exercise" sub={`${wk.label} · ${day.label}`} onClose={() => setShowAddSheet(false)}
+            footer={<div style={{ display: "flex", gap: 8 }}>
+              <button onClick={() => addExerciseFromSheet(true)} disabled={!draftEx.text.trim()} style={{ ...mBtn(false), opacity: draftEx.text.trim() ? 1 : 0.4 }}>Add another</button>
+              <button onClick={() => addExerciseFromSheet(false)} disabled={!draftEx.text.trim()} style={{ ...mBtn(true), background: draftEx.text.trim() ? C.orange : C.gray3 }}>Add</button>
+            </div>}>
+            <div style={{ marginBottom: 10 }}>
+              <div style={mLabel()}>Exercise</div>
+              <input value={draftEx.text} onChange={e => setDraftEx(d => ({ ...d, text: e.target.value }))} autoFocus placeholder="Exercise name" style={mInput()} />
             </div>
-          </div>
+            <div style={{ marginBottom: 10 }}>
+              <div style={mLabel()}>Sets / reps</div>
+              <input value={draftEx.sets} onChange={e => setDraftEx(d => ({ ...d, sets: e.target.value }))} placeholder="e.g. 3x8 @ 70%" style={{ ...mInput(), color: C.orange, ...mono }} />
+            </div>
+            <div style={{ marginBottom: 10 }}>
+              <div style={mLabel()}>Notes</div>
+              <textarea value={draftEx.notes} onChange={e => setDraftEx(d => ({ ...d, notes: e.target.value }))} placeholder="Tap the mic on your keyboard to dictate. Markdown OK." rows={4} style={{ ...mInput(), resize: "vertical", fontFamily: "inherit", lineHeight: 1.4 }} />
+            </div>
+            <div style={{ marginBottom: 4 }}>
+              <div style={mLabel()}>Category</div>
+              <select value={ALL_CATEGORIES.includes(draftEx.category) ? draftEx.category : "Other"} onChange={e => setDraftEx(d => ({ ...d, category: e.target.value }))} style={mInput()}>
+                {ALL_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+          </MSheet>
         )}
-
-        <UndoToast />
+        {renderSheet()}
+        {renderToast()}
       </div>
     );
   }
@@ -8448,6 +8791,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   const [sharedWeekIdx, setSharedWeekIdx] = useState(0);
   const [sharedDay, setSharedDay] = useState(0);
   const [planHistory, setPlanHistory] = useState({}); // athleteId -> { past: [], future: [] }
+  const lastEditKeyRef = React.useRef(null); // mobile editor: field being typed in, for undo grouping
 
   const pushHistory = (id, oldPlan) => {
     setPlanHistory(h => {
@@ -8457,6 +8801,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   };
   const undo = () => {
     if (!selectedId) return;
+    lastEditKeyRef.current = null;
     const entry = planHistory[selectedId] || { past: [], future: [] };
     if (!entry.past.length) return;
     const prev = entry.past[entry.past.length - 1];
@@ -8466,6 +8811,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   };
   const redo = () => {
     if (!selectedId) return;
+    lastEditKeyRef.current = null;
     const entry = planHistory[selectedId] || { past: [], future: [] };
     if (!entry.future.length) return;
     const next = entry.future[0];
@@ -8953,7 +9299,13 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
                   coachKey={coachNoteKey}
                   athlete={selected}
                   plan={plans[selected.id]}
-                  onPlanChange={(p) => { pushHistory(selected.id, plans[selected.id]); onPlanChange(selected.id, p); }}
+                  onPlanChange={(p, opts) => {
+                    // Typing in one field (opts.coalesce) is one undo step, not one per keystroke.
+                    const key = opts?.coalesce ? `${selected.id}:${opts.coalesce}` : null;
+                    if (!key || key !== lastEditKeyRef.current) pushHistory(selected.id, plans[selected.id]);
+                    lastEditKeyRef.current = key;
+                    onPlanChange(selected.id, p);
+                  }}
                   onPublish={(publishedIndices) => onPublish(selected.id, publishedIndices)}
                   sharedWeekIdx={sharedWeekIdx} setSharedWeekIdx={setSharedWeekIdx}
                   sharedDay={sharedDay} setSharedDay={setSharedDay}
