@@ -3311,13 +3311,6 @@ function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [
     onPlanChange({...plan, weeks: w, published: newPublished});
     setActiveWeek(j);
   };
-  const setWeekVolume = (i, v) => {
-    const w = weeks.map((wk, j) => j===i ? {...wk, volume: v} : wk);
-    onPlanChange({...plan, weeks: w});
-  };
-  const toggleVolumePublished = () => {
-    onPlanChange({...plan, volumePublished: !plan.volumePublished});
-  };
 
   // load templates when editor mounts or athlete changes
   const [localTemplates, setLocalTemplates] = React.useState(templates);
@@ -3606,28 +3599,6 @@ function CoachPlanEditor({ athlete, plan, onPlanChange, onPublish, templates = [
           {localTemplates.filter(t => t.type === "week").length > 0 && <button onClick={() => setShowWeekTemplates(true)} style={{ padding: "6px 10px", borderRadius: 8, border: `1px dashed ${C.orange}`, background: "rgba(61,158,122,0.06)", color: C.orange, cursor: "pointer", ...mono, fontSize: 10, whiteSpace: "nowrap" }}>★ From template</button>}
         </div>
       </div>
-
-      {/* Volume input for active week */}
-      {week && (
-        <div style={{ marginBottom: 16, background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 8, padding: "12px 16px" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1 }}>Volume — {week.label}</div>
-              <div style={{ display: "flex", gap: 4 }}>
-                {[1,2,3,4,5].map(v => (
-                  <button key={v} onClick={() => setWeekVolume(activeWeek, week.volume === v ? null : v)}
-                    style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${week.volume >= v ? C.orange : C.border}`, background: week.volume >= v ? C.orange : "transparent", color: week.volume >= v ? "#fff" : C.muted, cursor: "pointer", ...mono, fontSize: 12, fontWeight: 600, transition: "all 0.1s" }}>{v}</button>
-                ))}
-              </div>
-              {week.volume && <span style={{ ...mono, fontSize: 10, color: C.muted }}>{["","Easy","Moderate","Hard","Very Hard","Peak"][week.volume]}</span>}
-            </div>
-            <button onClick={toggleVolumePublished}
-              style={{ ...mono, fontSize: 10, padding: "5px 12px", borderRadius: 5, border: `1px solid ${plan.volumePublished ? C.orange : C.border}`, background: plan.volumePublished ? "rgba(61,158,122,0.08)" : "none", color: plan.volumePublished ? C.orange : C.muted, cursor: "pointer" }}>
-              {plan.volumePublished ? "● Shared with athlete" : "○ Share graph with athlete"}
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Drag-and-drop board for the whole week */}
       {week && (
@@ -6493,36 +6464,7 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
                   </div>
                 )}
                 {plan.blockImageUrl && <img src={plan.blockImageUrl} alt="Overview" style={{ width: "100%", borderRadius: 8, marginBottom: 24 }} />}
-                {plan.volumePublished && plan.weeks && plan.weeks.some(wk => wk.volume) && (() => {
-                  const MAX_VOL = 5;
-                  const graphHeight = 72;
-                  const allWeeks = plan.weeks;
-                  return (
-                    <div style={{ marginBottom: 24 }}>
-                      <div style={{ ...mono, fontSize: 10, color: C.muted, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>Training Load</div>
-                      <div style={{ ...mono, fontSize: 11, color: C.muted, lineHeight: 1.6, marginBottom: 12, fontStyle: "italic" }}>
-                        Your training arc for this block. Use it to plan your rest.
-                      </div>
-                      <div style={{ display: "flex", alignItems: "flex-end", gap: 4, height: graphHeight + 20 }}>
-                        {allWeeks.map((wk, i) => {
-                          const vol = wk.volume || 0;
-                          const barH = vol ? (vol / MAX_VOL) * graphHeight : 0;
-                          const isCurrent = currentWeekIdx === i;
-                          const isPublished = publishedIndices.includes(i);
-                          const barColor = vol <= 2 ? "rgba(91,127,166,0.7)" : vol === 5 ? "#e07a3a" : C.orange;
-                          return (
-                            <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 4, height: "100%", justifyContent: "flex-end", opacity: isPublished ? 1 : 0.3 }}>
-                              {vol > 0 && <div style={{ ...mono, fontSize: 10, color: isCurrent ? C.purple : C.muted }}>{vol}</div>}
-                              <div style={{ width: "100%", height: barH, background: isCurrent ? C.purple : barColor, borderRadius: "3px 3px 0 0", outline: isCurrent ? `2px solid ${C.purple}` : "none", outlineOffset: 2 }} />
-                              <div style={{ ...mono, fontSize: 8, color: isCurrent ? C.purple : C.muted, textAlign: "center", lineHeight: 1.2, whiteSpace: "nowrap", overflow: "hidden", maxWidth: "100%" }}>{String(wk.label || `Week ${i + 1}`).replace("Week ","W")}</div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })()}
-                {!plan.blockUpdate && !plan.blockNotes && !plan.blockImageUrl && !(plan.volumePublished && plan.weeks?.some(wk => wk.volume)) && (
+                {!plan.blockUpdate && !plan.blockNotes && !plan.blockImageUrl && (
                   <div style={{ ...mono, fontSize: 12, color: C.muted, textAlign: "center", padding: 24 }}>Nothing here yet.</div>
                 )}
               </div>
