@@ -5,6 +5,7 @@ import ReactDOM from "react-dom";
 import { DndContext, DragOverlay, MouseSensor, TouchSensor, KeyboardSensor, useSensor, useSensors, useDroppable, closestCorners, MeasuringStrategy } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import SORTER_SEED from "./librarySorterSeed.json";
 
 // Local date helper — avoids UTC timezone causing wrong date late at night
 function localDateStr() {
@@ -8785,6 +8786,442 @@ function LibraryBoard({ isMobile, plans = {}, onClose }) {
   );
 }
 
+// ── LIBRARY SORTER (admin) ───────────────────────────────────────────────────
+// One card at a time: every exercise name ever written in the admin's plans,
+// archives and templates, grouped, biggest first, with the most detailed
+// existing description filled in. Saved cards go to library_drafts ONLY.
+// This screen only READS plans / plan_archives / templates / athletes; it never
+// writes to them or to library_exercises.
+const SORTER_ALIAS_NORM = {};
+const sorterNorm = (s) => String(s || "").toLowerCase().replace(/×/g, "x").replace(/[–—]/g, "-").replace(/[^a-z0-9%]+/g, " ").trim();
+Object.entries(SORTER_SEED.aliases || {}).forEach(([k, v]) => { SORTER_ALIAS_NORM[sorterNorm(k)] = v; });
+const SORTER_STRIP = [
+  /\s*\([^)]*(?:%|rpe|effort|intensity|if time|see new addition)[^)]*\)/gi,
+  /\s*[-–—:]+\s*(?:if time|see new prompt\.?|new prompts?|new notes|new structure|optional but fun)\s*$/gi,
+  /\s+(?:new prompts?|new notes)\s*$/gi,
+];
+const sorterStrip = (name) => { let s = String(name || ""); SORTER_STRIP.forEach(r => { s = s.replace(r, ""); }); return s.trim(); };
+const sorterCleanTitle = (c) => String(c || "").replace(/^\[(?:Not an exercise|Bundle)\]\s*/i, "").trim();
+// Which group a written name starts in: the Dec 8 catalog's grouping where it
+// knows the name, otherwise a light normalization (case, punctuation, effort
+// written into the name).
+function sorterSeedGroup(name) {
+  const lower = String(name || "").trim().toLowerCase();
+  const canon = SORTER_SEED.aliases[lower] || SORTER_ALIAS_NORM[sorterNorm(name)] || SORTER_ALIAS_NORM[sorterNorm(sorterStrip(name))] || null;
+  if (canon) return { key: "c:" + canon.toLowerCase(), canonical: canon };
+  return { key: "a:" + sorterNorm(sorterStrip(name) || name), canonical: null };
+}
+// Walk any plan-shaped JSON and collect every exercise entry (same as
+// jsonb_path_query(d, 'strict $.**.exercises[*]')).
+function sorterCollect(docs) {
+  const byName = {};
+  const add = (x, aid) => {
+    const text = String(x.text || "").trim();
+    if (!text) return;
+    const k = text.toLowerCase();
+    const s = byName[k] || (byName[k] = { key: k, variants: {}, count: 0, athletes: new Set(), sets: {}, notes: {}, videos: {} });
+    s.count++; s.variants[text] = (s.variants[text] || 0) + 1;
+    if (aid) s.athletes.add(aid);
+    const st = String(x.sets || "").trim(); if (st) s.sets[st] = (s.sets[st] || 0) + 1;
+    const nt = String(x.notes || "").trim(); if (nt) s.notes[nt] = (s.notes[nt] || 0) + 1;
+    const vu = String(x.videoUrl || "").trim();
+    if (vu) { const vk = vu + "|" + (x.videoStart || ""); const v = s.videos[vk] || (s.videos[vk] = { url: vu, start: x.videoStart ? parseInt(x.videoStart, 10) || null : null, count: 0 }); v.count++; }
+  };
+  const walk = (node, aid) => {
+    if (Array.isArray(node)) { node.forEach(n => walk(n, aid)); return; }
+    if (!node || typeof node !== "object") return;
+    for (const [k, v] of Object.entries(node)) {
+      if (k === "exercises" && Array.isArray(v)) v.forEach(x => { if (x && typeof x === "object" && !Array.isArray(x)) add(x, aid); });
+      walk(v, aid);
+    }
+  };
+  docs.forEach(d => walk(d.data, d.aid));
+  Object.values(byName).forEach(s => { s.name = Object.entries(s.variants).sort((a, b) => b[1] - a[1])[0][0]; });
+  return byName;
+}
+function sorterBuildGroups(byName, claimed, overrides) {
+  const groups = {};
+  Object.values(byName).forEach(s => {
+    if (claimed.has(s.key)) return;
+    const ov = overrides[s.key];
+    const g0 = ov ? { key: ov, canonical: null } : sorterSeedGroup(s.name);
+    const g = groups[g0.key] || (groups[g0.key] = { key: g0.key, canonical: g0.canonical, names: [], count: 0 });
+    if (!g.canonical && g0.canonical) g.canonical = g0.canonical;
+    g.names.push(s); g.count += s.count;
+  });
+  return Object.values(groups).map(g => ({ ...g, names: g.names.sort((a, b) => b.count - a.count) }))
+    .sort((a, b) => (b.count - a.count) || a.key.localeCompare(b.key));
+}
+const sorterPick = (m, by) => {
+  const e = Object.entries(m || {});
+  if (!e.length) return "";
+  e.sort(by === "length" ? ((a, b) => (b[0].length - a[0].length) || (b[1] - a[1])) : ((a, b) => (b[1] - a[1]) || (b[0].length - a[0].length)));
+  return e[0][0];
+};
+function sorterMerge(names) {
+  const sets = {}, notes = {}, videos = {}, athletes = new Set();
+  names.forEach(s => {
+    Object.entries(s.sets).forEach(([k, v]) => { sets[k] = (sets[k] || 0) + v; });
+    Object.entries(s.notes).forEach(([k, v]) => { notes[k] = (notes[k] || 0) + v; });
+    Object.entries(s.videos).forEach(([k, v]) => { const t = videos[k] || (videos[k] = { ...v, count: 0 }); t.count += v.count; });
+    s.athletes.forEach(a => athletes.add(a));
+  });
+  return { sets, notes, videos: Object.values(videos).sort((a, b) => b.count - a.count), athletes };
+}
+const SORTER_FLAG = /\b(this|next|last) (week|session|time|block|phase)\b|\bweeks? \d|\bwk ?\d|\btoday\b|\btonight\b|\btomorrow\b|\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b|\b(jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\b\d{1,2}\/\d{1,2}\b|\bnew (addition|prompts?|notes?)\b/i;
+const sorterTime = (sec) => sec == null ? "" : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+
+function LibrarySorter({ isMobile, onClose }) {
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [byName, setByName] = useState({});
+  const [total, setTotal] = useState(0);
+  const [people, setPeople] = useState({ firstNames: [], byId: {} });
+  const [cats, setCats] = useState([]);
+  const [drafts, setDrafts] = useState([]);
+  const [overrides, setOverrides] = useState({}); // written name -> group key, this visit only
+  const [skipped, setSkipped] = useState([]);     // group keys, this visit only
+  const [view, setView] = useState("queue");      // 'queue' | 'sorted'
+  const [editing, setEditing] = useState(null);   // saved draft being reopened
+  const [form, setForm] = useState(null);
+  const [formKey, setFormKey] = useState(null);   // also pins the card on screen while its names change
+  const [tab, setTab] = useState("detailed");
+  const [addQ, setAddQ] = useState("");
+  const [preview, setPreview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState("");
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [ath, pl, ar, tp, dr, ct] = await Promise.all([
+          sb.from("athletes").select("id, name, coach_id, is_dev"),
+          sb.from("plans").select("athlete_id, data"),
+          sb.from("plan_archives").select("athlete_id, plan_data"),
+          sb.from("templates").select("id, data").is("coach_id", null),
+          sb.from("library_drafts").select("*").order("updated_at", { ascending: false }),
+          dbGetLibraryCategories(),
+        ]);
+        const bad = [ath, pl, ar, tp].find(r => r.error);
+        if (bad) throw bad.error;
+        // Your own athletes only: not dev accounts, not other coaches' athletes.
+        const mine = new Set((ath.data || []).filter(a => !a.is_dev && (!a.coach_id || a.coach_id === "admin")).map(a => a.id));
+        const docs = [
+          ...(pl.data || []).filter(p => mine.has(p.athlete_id)).map(p => ({ aid: p.athlete_id, data: p.data })),
+          ...(ar.data || []).filter(p => mine.has(p.athlete_id)).map(p => ({ aid: p.athlete_id, data: p.plan_data })),
+          ...(tp.data || []).map(t => ({ aid: null, data: t.data })),
+        ];
+        const bn = sorterCollect(docs);
+        setByName(bn);
+        setTotal(Object.values(bn).reduce((n, s) => n + s.count, 0));
+        const byId = Object.fromEntries((ath.data || []).map(a => [a.id, a.name]));
+        const firstNames = [...new Set((ath.data || []).filter(a => mine.has(a.id)).map(a => String(a.name || "").split(" ")[0]).filter(n => n.length >= 3))];
+        setPeople({ firstNames, byId });
+        if (dr.error) setErr(String(dr.error.message || "").includes("library_drafts") ? "The sorted-cards table isn't set up yet, so saving won't work." : "Couldn't load your sorted cards: " + dr.error.message);
+        setDrafts(dr.data || []);
+        setCats(ct || []);
+      } catch (e) { setErr("Couldn't read your plans: " + (e.message || e)); }
+      setLoading(false);
+    })();
+  }, []);
+
+  const claimed = React.useMemo(() => {
+    const s = new Set();
+    drafts.forEach(d => { if (!editing || d.id !== editing.id) (d.aliases || []).forEach(a => s.add(String(a).trim().toLowerCase())); });
+    return s;
+  }, [drafts, editing]);
+  const groups = React.useMemo(() => sorterBuildGroups(byName, claimed, overrides), [byName, claimed, overrides]);
+  const queue = React.useMemo(() => {
+    const sk = new Set(skipped);
+    return [...groups.filter(g => !sk.has(g.key)), ...skipped.map(k => groups.find(g => g.key === k)).filter(Boolean)];
+  }, [groups, skipped]);
+  const sortedCount = React.useMemo(() => {
+    const s = new Set(); drafts.forEach(d => (d.aliases || []).forEach(a => s.add(String(a).trim().toLowerCase())));
+    return [...s].reduce((n, k) => n + (byName[k]?.count || 0), 0);
+  }, [drafts, byName]);
+  const pct = total ? Math.round((sortedCount / total) * 100) : 0;
+
+  // The card on screen: a reopened saved card, or the front of the queue.
+  const current = React.useMemo(() => {
+    if (editing) {
+      const names = (editing.aliases || []).map(a => byName[String(a).trim().toLowerCase()] || { key: String(a).toLowerCase(), name: a, count: 0, variants: {}, athletes: new Set(), sets: {}, notes: {}, videos: {} });
+      Object.entries(overrides).forEach(([k, gk]) => { if (gk === "edit:" + editing.id && byName[k] && !names.some(n => n.key === k)) names.push(byName[k]); });
+      const kept = names.filter(n => !(overrides[n.key] && overrides[n.key] !== "edit:" + editing.id));
+      return { key: "edit:" + editing.id, canonical: editing.title, names: kept, count: kept.reduce((n, s) => n + s.count, 0) };
+    }
+    if (view !== "queue") return null;
+    return (formKey && groups.find(g => g.key === formKey)) || queue[0] || null;
+  }, [editing, queue, groups, formKey, view, byName, overrides]);
+
+  const info = React.useMemo(() => {
+    if (!current) return null;
+    const m = sorterMerge(current.names);
+    const detailed = sorterPick(m.notes, "length");
+    const used = sorterPick(m.notes, "count");
+    const canon = current.canonical ? sorterCleanTitle(current.canonical) : "";
+    const seedDraft = canon ? SORTER_SEED.drafts[canon.toLowerCase()] : null;
+    return { ...m, detailed, used, seedDraft, canon };
+  }, [current]);
+
+  // Fill the form when a new card comes up (not on every re-group).
+  useEffect(() => {
+    if (!current || !info) { setForm(null); setFormKey(null); return; }
+    if (formKey === current.key) return;
+    setFormKey(current.key); setTab("detailed"); setAddQ(""); setPreview(false);
+    if (editing) {
+      setForm({ title: editing.title || "", kind: editing.kind === "checkin" ? "checkin" : "exercise", sets: editing.sets || "", description: editing.description || "", cues: editing.cues || "", phases: editing.phases || [], category_id: editing.category_id || "", demo_url: editing.demo_url || "", demo_start: editing.demo_start ?? null });
+      return;
+    }
+    const titleTaken = info.canon && drafts.some(d => (d.title || "").toLowerCase() === info.canon.toLowerCase());
+    const title = (!titleTaken && info.canon) || current.names[0]?.name || "";
+    const lib = LIB_DEFAULTS[title.toLowerCase()] || LIB_DEFAULTS[(current.names[0]?.name || "").toLowerCase()];
+    const catId = lib?.category ? (cats.find(c => c.name === lib.category)?.id || "") : "";
+    const v = info.videos[0];
+    setForm({
+      title, kind: /^\[Not an exercise\]/i.test(current.canonical || "") ? "checkin" : "exercise",
+      sets: sorterPick(info.sets, "count"), description: info.detailed, cues: "",
+      phases: lib?.phases || [], category_id: catId, demo_url: v?.url || "", demo_start: v?.start ?? null,
+    });
+  }, [current?.key, info]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const flash = (t) => { setToast(t); setTimeout(() => setToast(""), 2200); };
+  const upd = (patch) => setForm(f => ({ ...f, ...patch }));
+  const nameRe = React.useMemo(() => people.firstNames.length ? new RegExp("\\b(" + people.firstNames.map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")('s)?\\b") : null, [people]);
+  const flagged = form ? form.description.split("\n").map((l, i) => ({ l, i })).filter(({ l }) => l.trim() && (SORTER_FLAG.test(l) || (nameRe && nameRe.test(l)))) : [];
+
+  const detach = (k) => setOverrides(o => ({ ...o, [k]: "solo:" + k }));
+  const attach = (k) => { setOverrides(o => ({ ...o, [k]: current.key })); setAddQ(""); };
+  const addMatches = (current && addQ.trim().length >= 2) ? Object.values(byName)
+    .filter(s => !claimed.has(s.key) && !current.names.some(n => n.key === s.key) && s.key.includes(addQ.trim().toLowerCase()))
+    .sort((a, b) => b.count - a.count).slice(0, 8) : [];
+
+  const save = async (kind) => {
+    if (!current || !form) return;
+    if (!form.title.trim()) { setErr("Give the card a title first."); return; }
+    setBusy(true); setErr("");
+    const row = {
+      title: form.title.trim(), kind, aliases: current.names.map(n => n.name),
+      sets: form.sets.trim(), description: form.description.trim(), cues: form.cues.trim(),
+      phases: form.phases, category_id: form.category_id || null,
+      demo_url: form.demo_url.trim(), demo_start: form.demo_start ?? null,
+      covers: current.count, updated_at: new Date().toISOString(),
+    };
+    if (editing) row.id = editing.id;
+    const { data, error } = await sb.from("library_drafts").upsert(row).select().single();
+    setBusy(false);
+    if (error) { setErr("Save failed: " + error.message); return; }
+    setDrafts(ds => [data, ...ds.filter(d => d.id !== data.id)]);
+    setSkipped(s => s.filter(k => k !== current.key));
+    setOverrides(o => Object.fromEntries(Object.entries(o).filter(([, gk]) => gk !== current.key)));
+    if (editing) { setEditing(null); setView("sorted"); }
+    flash(kind === "not_exercise" ? "Marked not an exercise" : "Card saved");
+  };
+  const skip = () => { if (!current) return; setSkipped(s => [...s.filter(k => k !== current.key), current.key]); setFormKey(null); };
+  const reopen = (d) => { setOverrides({}); setEditing(d); setFormKey(null); };
+  const unsort = async (d) => {
+    setBusy(true);
+    const { error } = await sb.from("library_drafts").delete().eq("id", d.id);
+    setBusy(false);
+    if (error) { setErr("Couldn't put it back: " + error.message); return; }
+    setDrafts(ds => ds.filter(x => x.id !== d.id));
+    if (editing?.id === d.id) setEditing(null);
+    flash("Back in the queue");
+  };
+
+  const pill = (on) => ({ ...mono, fontSize: 11, padding: "6px 10px", borderRadius: 14, border: `1px solid ${on ? C.orange : C.border}`, background: on ? "rgba(61,158,122,0.12)" : "none", color: on ? C.orange : C.muted, cursor: "pointer" });
+  const label = { ...mono, fontSize: 10, textTransform: "uppercase", letterSpacing: 1, color: C.muted, margin: "16px 0 6px" };
+  const field = { width: "100%", boxSizing: "border-box", background: C.gray, border: `1px solid ${C.border}`, borderRadius: 8, color: C.white, fontSize: isMobile ? 16 : 14, padding: "10px 12px", outline: "none", fontFamily: "inherit" };
+  const btn = (kind) => ({ ...mono, fontSize: 12, padding: "11px 14px", borderRadius: 8, cursor: busy ? "default" : "pointer", opacity: busy ? 0.6 : 1,
+    border: kind === "primary" ? "none" : `1px solid ${C.border}`, background: kind === "primary" ? C.orange : "none", color: kind === "primary" ? "#fff" : C.white });
+  const versions = info ? [
+    { id: "detailed", label: "Most detailed", text: info.detailed },
+    { id: "used", label: "Most used", text: info.used },
+    ...(info.seedDraft ? [{ id: "claude", label: "Claude cleanup", text: info.seedDraft.description }] : []),
+  ] : [];
+  const curVersion = versions.find(v => v.id === tab) || versions[0];
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: C.black, zIndex: 760, display: "flex", flexDirection: "column" }}>
+      <div style={{ background: C.gray, borderBottom: `1px solid ${C.border}`, padding: isMobile ? "10px 14px" : "12px 20px", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ ...bebas, fontSize: 20, color: C.white, marginRight: "auto" }}>Sort the library</div>
+          <div style={{ display: "flex", border: `1px solid ${C.border}`, borderRadius: 6, overflow: "hidden" }}>
+            {[["queue", `Queue${loading ? "" : " " + groups.length}`], ["sorted", `Sorted ${drafts.length}`]].map(([id, l]) => (
+              <button key={id} onClick={() => { setView(id); setEditing(null); setFormKey(null); }}
+                style={{ ...mono, fontSize: 10, padding: "6px 10px", border: "none", cursor: "pointer", background: view === id && !editing ? C.orange : "none", color: view === id && !editing ? "#fff" : C.muted }}>{l}</button>
+            ))}
+          </div>
+          <button onClick={onClose} style={{ background: "none", border: "none", color: C.muted, fontSize: 22, cursor: "pointer", lineHeight: 1 }}>✕</button>
+        </div>
+        {!loading && (
+          <div style={{ marginTop: 10 }}>
+            <div style={{ height: 6, background: C.gray3, borderRadius: 3, overflow: "hidden" }}>
+              <div style={{ width: pct + "%", height: "100%", background: C.orange, transition: "width .3s" }} />
+            </div>
+            <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 5 }}>{pct}% of everything you've prescribed is sorted · {drafts.length} cards · {groups.length} to go</div>
+          </div>
+        )}
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto" }}>
+        <div style={{ maxWidth: 620, margin: "0 auto", padding: isMobile ? "12px 14px 24px" : "18px 20px 30px" }}>
+          {err && <div style={{ ...mono, fontSize: 12, color: "#b34d4d", background: "rgba(179,77,77,0.08)", border: "1px solid rgba(179,77,77,0.3)", borderRadius: 8, padding: "8px 10px", marginBottom: 12, display: "flex", gap: 8 }}><span style={{ flex: 1 }}>{err}</span><button onClick={() => setErr("")} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}>✕</button></div>}
+          {loading && <div style={{ ...mono, fontSize: 12, color: C.muted, padding: 30, textAlign: "center" }}>Reading every exercise in your plans…</div>}
+
+          {!loading && view === "sorted" && !editing && (
+            <div>
+              {!drafts.length && <div style={{ ...mono, fontSize: 12, color: C.muted, padding: 20, textAlign: "center" }}>Nothing sorted yet.</div>}
+              {drafts.map(d => (
+                <div key={d.id} style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 12px", marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, color: C.white, fontWeight: 600 }}>{d.title}</div>
+                    <div style={{ ...mono, fontSize: 10, color: C.muted, marginTop: 2 }}>{d.kind === "not_exercise" ? "Not an exercise" : d.kind === "checkin" ? "Check-in" : (d.sets || "No dose")} · covers {d.covers} · {(d.aliases || []).length} name{(d.aliases || []).length === 1 ? "" : "s"}</div>
+                  </div>
+                  <button onClick={() => reopen(d)} style={pill(false)}>Edit</button>
+                  <button onClick={() => unsort(d)} disabled={busy} title="Delete this sorted card and put its names back in the queue" style={pill(false)}>Unsort</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!loading && (view === "queue" || editing) && !current && (
+            <div style={{ textAlign: "center", padding: 40 }}>
+              <div style={{ ...bebas, fontSize: 24, color: C.white }}>All sorted</div>
+              <div style={{ ...mono, fontSize: 12, color: C.muted, marginTop: 6 }}>Every exercise name in your plans has a card.</div>
+            </div>
+          )}
+
+          {!loading && current && form && info && (
+            <div>
+              <div style={{ ...mono, fontSize: 10, color: C.muted, marginBottom: 6 }}>
+                {editing ? "Editing a sorted card" : "Next biggest"} · used {current.count} time{current.count === 1 ? "" : "s"} · {info.athletes.size} athlete{info.athletes.size === 1 ? "" : "s"}
+                {!editing && skipped.includes(current.key) && " · skipped earlier"}
+              </div>
+              <input value={form.title} onChange={e => upd({ title: e.target.value })} placeholder="Card title"
+                style={{ ...field, ...bebas, fontSize: 24, padding: "8px 10px" }} />
+              {/^\[Bundle\]/i.test(current.canonical || "") && <div style={{ ...mono, fontSize: 11, color: "#b3903d", marginTop: 6 }}>Your plans use this as a bundle of several exercises.</div>}
+
+              <div style={label}>Written in your plans as</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {current.names.map(n => (
+                  <span key={n.key} style={{ ...mono, fontSize: 11, color: C.white, background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "5px 6px 5px 10px", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    {n.name} <span style={{ color: C.muted }}>{n.count}</span>
+                    {current.names.length > 1 && <button onClick={() => detach(n.key)} title="Not this card: send it back to the queue as its own card" style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", fontSize: 12, padding: "0 2px" }}>✕</button>}
+                  </span>
+                ))}
+              </div>
+              <input value={addQ} onChange={e => setAddQ(e.target.value)} placeholder="+ Add another name from your plans"
+                style={{ ...field, marginTop: 8, fontSize: isMobile ? 16 : 12, padding: "8px 10px" }} />
+              {addMatches.length > 0 && (
+                <div style={{ border: `1px solid ${C.border}`, borderRadius: 8, marginTop: 4, overflow: "hidden" }}>
+                  {addMatches.map(s => (
+                    <button key={s.key} onClick={() => attach(s.key)} style={{ display: "flex", width: "100%", justifyContent: "space-between", background: C.gray, border: "none", borderBottom: `1px solid ${C.border}`, color: C.white, padding: "8px 10px", cursor: "pointer", fontSize: 13, textAlign: "left" }}>
+                      <span>{s.name}</span><span style={{ ...mono, fontSize: 11, color: C.muted }}>{s.count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div style={label}>Kind</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                {[["exercise", "Exercise"], ["checkin", "Check-in"]].map(([k, l]) => <button key={k} onClick={() => upd({ kind: k })} style={pill(form.kind === k)}>{l}</button>)}
+              </div>
+
+              <div style={label}>Sets x reps</div>
+              <input value={form.sets} onChange={e => upd({ sets: e.target.value })} placeholder="e.g. 3 x 5, 2 min rest" style={field} />
+              {Object.keys(info.sets).length > 1 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 6 }}>
+                  {Object.entries(info.sets).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([s, c]) => (
+                    <button key={s} onClick={() => upd({ sets: s })} style={{ ...pill(form.sets === s), fontSize: 10, padding: "4px 8px" }}>{s.length > 40 ? s.slice(0, 40) + "…" : s} · {c}</button>
+                  ))}
+                </div>
+              )}
+
+              <div style={label}>Description, the first time an athlete sees it</div>
+              {versions.some(v => v.text) && (
+                <div style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 8, padding: 8, marginBottom: 8 }}>
+                  <div style={{ display: "flex", gap: 4, marginBottom: 6, flexWrap: "wrap" }}>
+                    {versions.map(v => <button key={v.id} onClick={() => setTab(v.id)} style={{ ...pill(tab === v.id), fontSize: 10, padding: "4px 8px" }}>{v.label}</button>)}
+                  </div>
+                  <div style={{ fontSize: 12, color: curVersion?.text ? C.white : C.muted, whiteSpace: "pre-wrap", maxHeight: 140, overflowY: "auto", lineHeight: 1.45 }}>{curVersion?.text || "None of your versions have a description."}</div>
+                  {curVersion?.text && curVersion.text !== form.description && (
+                    <button onClick={() => {
+                      const d = info.seedDraft;
+                      upd(tab === "claude" && d ? { description: d.description, cues: d.cues || form.cues, sets: form.sets || d.sets, demo_url: form.demo_url || d.demo } : { description: curVersion.text });
+                    }} style={{ ...pill(true), marginTop: 6, fontSize: 10 }}>Use this version</button>
+                  )}
+                </div>
+              )}
+              <textarea value={form.description} onChange={e => upd({ description: e.target.value })} rows={7} placeholder="How to do it, what it's for, what good looks like" style={{ ...field, resize: "vertical", lineHeight: 1.45 }} />
+              {flagged.length > 0 && (
+                <div style={{ background: "rgba(179,144,61,0.1)", border: "1px solid rgba(179,144,61,0.4)", borderRadius: 8, padding: "8px 10px", marginTop: 6 }}>
+                  <div style={{ ...mono, fontSize: 10, color: "#b3903d", marginBottom: 4 }}>These lines may be for one week or one athlete</div>
+                  {flagged.map(({ l, i }) => (
+                    <div key={i} style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 12, color: C.white, padding: "3px 0" }}>
+                      <span style={{ flex: 1 }}>{l}</span>
+                      <button onClick={() => upd({ description: form.description.split("\n").filter((_, j) => j !== i).join("\n") })} style={{ ...mono, fontSize: 10, background: "none", border: `1px solid ${C.border}`, borderRadius: 5, color: C.muted, cursor: "pointer", padding: "2px 6px", flexShrink: 0 }}>Remove</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div style={label}>Once they know it</div>
+              <textarea value={form.cues} onChange={e => upd({ cues: e.target.value })} rows={2} placeholder="The short version they see after the first time" style={{ ...field, resize: "vertical" }} />
+
+              <div style={label}>Phases</div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {PHASES.map(p => <button key={p.id} onClick={() => upd({ phases: form.phases.includes(p.id) ? form.phases.filter(x => x !== p.id) : [...form.phases, p.id] })} style={pill(form.phases.includes(p.id))}>{p.label}</button>)}
+              </div>
+              {cats.length > 0 && (<>
+                <div style={label}>Library category</div>
+                <select value={form.category_id} onChange={e => upd({ category_id: e.target.value })} style={field}>
+                  <option value="">None yet</option>
+                  {cats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </>)}
+
+              <div style={label}>Demo</div>
+              {info.videos.map(v => (
+                <label key={v.url + "|" + v.start} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, color: C.white, padding: "4px 0", cursor: "pointer" }}>
+                  <input type="radio" checked={form.demo_url === v.url && (form.demo_start ?? null) === (v.start ?? null)} onChange={() => upd({ demo_url: v.url, demo_start: v.start })} />
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.url}{v.start ? ` · from ${sorterTime(v.start)}` : ""}</span>
+                  <span style={{ ...mono, fontSize: 10, color: C.muted }}>{v.count}</span>
+                </label>
+              ))}
+              <input value={form.demo_url} onChange={e => upd({ demo_url: e.target.value, demo_start: null })} placeholder="Paste a video link (optional)" style={{ ...field, fontSize: isMobile ? 16 : 12, padding: "8px 10px", marginTop: 4 }} />
+
+              <button onClick={() => setPreview(p => !p)} style={{ ...pill(preview), marginTop: 16 }}>{preview ? "Hide athlete view" : "See it as an athlete would"}</button>
+              {preview && (
+                <div style={{ background: C.gray, border: `1px solid ${C.border}`, borderRadius: 10, padding: 14, marginTop: 8 }}>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: C.white }}>{form.title}</div>
+                  {form.sets && <div style={{ ...mono, fontSize: 12, color: C.orange, marginTop: 3 }}>{form.sets}</div>}
+                  <div style={{ fontSize: 13, color: C.white, whiteSpace: "pre-wrap", marginTop: 8, lineHeight: 1.5 }}>{form.description || <span style={{ color: C.muted }}>No description</span>}</div>
+                  {form.cues && <div style={{ fontSize: 12, color: C.muted, marginTop: 8 }}><b>Once you know it:</b> {form.cues}</div>}
+                  {form.demo_url && <a href={form.demo_url} target="_blank" rel="noreferrer" style={{ ...mono, fontSize: 11, color: C.orange, display: "inline-block", marginTop: 8 }}>▶ Watch demo{form.demo_start ? ` from ${sorterTime(form.demo_start)}` : ""}</a>}
+                </div>
+              )}
+              <div style={{ height: 80 }} />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!loading && current && form && (
+        <div style={{ borderTop: `1px solid ${C.border}`, background: C.gray, padding: isMobile ? "10px 14px calc(10px + env(safe-area-inset-bottom))" : "12px 20px", flexShrink: 0 }}>
+          <div style={{ maxWidth: 620, margin: "0 auto", display: "flex", gap: 8 }}>
+            {editing
+              ? <button onClick={() => { setEditing(null); setFormKey(null); }} disabled={busy} style={btn()}>Cancel</button>
+              : <button onClick={skip} disabled={busy} style={btn()}>Skip</button>}
+            <button onClick={() => save("not_exercise")} disabled={busy} style={btn()}>Not an exercise</button>
+            <button onClick={() => save(form.kind)} disabled={busy} style={{ ...btn("primary"), flex: 1 }}>{editing ? "Save changes" : "Save card"}</button>
+          </div>
+        </div>
+      )}
+      {toast && <div style={{ position: "fixed", bottom: 84, left: "50%", transform: "translateX(-50%)", background: C.white, color: C.black, ...mono, fontSize: 12, padding: "8px 14px", borderRadius: 16, zIndex: 770 }}>{toast}</div>}
+    </div>
+  );
+}
+
 function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, coaches, isAdmin, coachId, templates = [], onSaveTemplate, onDeleteTemplate, onUpdateCredentials, onPlanChange, onPublish, onProgressChange, onResetProgress, onOverflowChange, onEditExercise, onAddAthlete, onUpdateAthlete, onDeleteAthlete, onAddCoach, onDeleteCoach, onUpdateCoach, onLogout, saved, darkMode, onToggleDark, unreadComments, onOpenInbox, messages, onOpenMessages, showOthers = false, onToggleOthers, isMine: isMineProp, onSaveMyOverrides, onViewAsAthlete }) {
   const [selectedId, setSelectedId] = useState(null);
   const [mode, setMode] = useState("coach");
@@ -8886,6 +9323,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
   const [editingCoach, setEditingCoach] = useState(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
+  const [showSorter, setShowSorter] = useState(false);
 
   const openTemplates = () => { setShowTemplates(true); };
   const [draftCoachPw, setDraftCoachPw] = useState("");
@@ -9080,6 +9518,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
               <button onClick={() => { openPasswords(selectedId); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>🔑 Passwords</button>
               {selectedId && <button onClick={() => { openBackups(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>↩ Backup</button>}
               {isAdmin && <button onClick={() => { setShowCoaches(true); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Coaches</button>}
+              {isAdmin && <button onClick={() => { setShowSorter(true); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>🃏 Sort library</button>}
               <button onClick={() => { openTemplates(); setMobileMenuOpen(false); }} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>Templates</button>
               <button onClick={onToggleDark} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: C.white, cursor: "pointer" }}>{darkMode ? "☀︎ Light" : "☾ Dark"}</button>
               <button onClick={onLogout} style={{ ...mono, fontSize: 11, padding: "8px 12px", borderRadius: 5, border: `1px solid ${C.border}`, background: "none", color: "#a05555", cursor: "pointer" }}>Log out</button>
@@ -9115,6 +9554,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
             })()}
             <button onClick={openTemplates} style={btnS(false)}>Templates</button>
             {isAdmin && <button onClick={() => setShowLibrary(true)} style={btnS(false)}>📚 Library</button>}
+            {isAdmin && <button onClick={() => setShowSorter(true)} style={btnS(false)} title="Go through every exercise in your plans and write its standard card">🃏 Sort library</button>}
             <div style={{ width: 1, height: 20, background: C.border }} />
             <button onClick={() => setMode("coach")} style={btnS(mode==="coach")}>Coach</button>
             <button onClick={() => setMode("athlete")} style={btnS(mode==="athlete")}>Athlete</button>
@@ -9661,6 +10101,7 @@ function CoachDashboard({ athletes, allAthletes, plans, progress, credentials, c
       )}
 
       {showLibrary && isAdmin && <LibraryBoard isMobile={isMobile} plans={plans} onClose={() => setShowLibrary(false)} />}
+      {showSorter && isAdmin && <LibrarySorter isMobile={isMobile} onClose={() => setShowSorter(false)} />}
       {showTemplates && (
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 400, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
           <div style={{ background: C.gray2, border: `1px solid ${C.border}`, borderRadius: 10, width: 520, maxWidth: "100%", maxHeight: "85vh", overflow: "auto", padding: 28 }}>

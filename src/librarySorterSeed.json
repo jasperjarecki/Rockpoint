@@ -1,0 +1,782 @@
+{
+"aliases": {
+"- dumbbell flies int+ext.": "Dumbbell Flies (Internal + External)",
+"1 round comp sim": "Comp Sim",
+"15 minute \"emom\"": "Boulder EMOM",
+"2x10 pushups": "Push-Ups",
+"4x4": "4×4s",
+"4×4s": "4×4s",
+"4×4s - harder than base": "4×4s",
+"8-minute \"perfect\" repeats": "Capacity Intervals",
+"alex's usual shoulder routine": "[Bundle] Alex's Usual Shoulder Routine",
+"audio journal": "Journaling / Reflection",
+"banded internal and external rotations": "Banded Internal + External Rotation",
+"bench press": "Bench Press",
+"bench press 3 sets x 8 reps": "Bench Press",
+"bicep curls": "Bicep Curls",
+"block lifts": "Block Lifts (Half Crimp)",
+"block lifts - talon ball": "Block Lifts (Half Crimp)",
+"board climbing - 2-session projects": "Board Projecting",
+"board climbing - ambitious flashes": "Flash Attempts (Board)",
+"board climbing - flashes": "Flash Attempts (Board)",
+"board climbing - hard bouldering": "Board Projecting",
+"board climbing - harder now": "Board Mileage",
+"board climbing - long-term projects": "Board Projecting",
+"board climbing - short-term projects": "Flash Attempts (Board)",
+"board climbing -- harder mileage": "Board Mileage",
+"board flashes": "Flash Attempts (Board)",
+"board maintenance": "Board Maintenance",
+"board mileage": "Board Mileage",
+"board mileage (60-70%)": "Board Mileage",
+"board mileage (70%)": "Board Mileage",
+"board mileage (70%) or rope mileage": "Board Mileage",
+"board mileage - moonboard v5": "Board Mileage",
+"board mileage - nemesis 4s": "Board Mileage",
+"board mileage - volume increase": "Board Mileage",
+"body weight pullups": "Pull-Ups",
+"bulgarian split squats (if time)": "Bulgarian Split Squats",
+"campus 2-movers": "Campus 2-Movers",
+"campus components": "Campus Components",
+"campus components 1": "Campus Components",
+"campus components 2": "Campus 2-Movers",
+"campus drill": "Campus Components",
+"campus makeups": "Campus Make-Ups",
+"capacity intervals": "Capacity Intervals",
+"capacity/mastery intervals": "Capacity Intervals",
+"catch up session": "[Not an exercise] Catch Up Session",
+"claw grip block lifts": "Block Lifts (Claw)",
+"climbing: boulder mastery": "Boulder Mastery",
+"climbing: intentional flash hour": "Flash Attempts",
+"climbing: makeups - 2 prompts": "Make-Ups (Upper Body Strength)",
+"climbing: slab practice": "Slab Practice",
+"commercial set": "Commercial Set Mileage",
+"commercial set circuit": "Commercial Set Circuit",
+"commercial set mileage": "Commercial Set Mileage",
+"commercial set mileage - anti-style": "Commercial Set Mileage",
+"commercial set mileage -- see new prompt.": "Commercial Set Mileage",
+"commercial set mileage or rope mileage": "Commercial Set Mileage",
+"commercial set v10+": "Limit Bouldering (Commercial Set)",
+"comp sim": "Comp Sim",
+"comp sim 1": "Comp Sim",
+"comp sim 1 - punch in face": "Comp Sim",
+"comp sim 2": "Comp Sim",
+"comp sim 2 - balanced round": "Comp Sim",
+"comp-style makeups": "Comp-Style Make-Ups",
+"day 1": "[Not an exercise] Day 1",
+"day 2": "[Not an exercise] Day 2",
+"day 3": "[Not an exercise] Day 3",
+"day 4": "[Not an exercise] Day 4",
+"dips": "Dips",
+"dumbbell flies": "Dumbbell Chest Flies",
+"dumbbell lat pullover": "Lat Pullovers (Dumbbell)",
+"emom": "Boulder EMOM",
+"extra slab practice": "Slab Practice",
+"fast un-weighted pullups": "Power Pull-Ups (Bodyweight)",
+"fast unweighted pull-ups": "Power Pull-Ups (Bodyweight)",
+"fast weighted pull-ups": "Power Pull-Ups (Weighted)",
+"fast weighted pullups": "Power Pull-Ups (Weighted)",
+"feel-good volume": "Commercial Set Mileage",
+"finger rehab per climb clinic": "Finger Rehab (Climb Clinic)",
+"fingerboard repeaters": "Repeaters",
+"fingerboard repeaters (half crimp 30mm)": "Repeaters",
+"fingerboard warmup": "Fingerboard Warmup",
+"fingerboard warmup (see new addition)": "Fingerboard Warmup",
+"fingerboard warmup - if time": "Fingerboard Warmup",
+"fingerboard warmup -- pulses": "Fingerboard Warmup (Pulses)",
+"flash attempt circuit": "Flash Attempts",
+"flash attempt circuit #2": "Flash Attempts",
+"flash attempts": "Flash Attempts",
+"flash execution": "Flash Attempts",
+"flash execution - if time": "Flash Attempts",
+"flash-style execution": "Flash Attempts",
+"freestyle mobility": "Freestyle Mobility",
+"freestyle slab practice": "Slab Practice",
+"fueling": "[Not an exercise] Fueling",
+"hammer curls": "Hammer Curls",
+"hand cordo make-ups": "Make-Ups (Hand Cordo)",
+"harder commercial set mileage": "Commercial Set Mileage",
+"heavy weighted pull-ups": "Weighted Pull-Ups",
+"hip-focused bouldering": "Hip-Focused Bouldering",
+"hip-focused hard bouldering": "Hip-Focused Bouldering",
+"i didn't do uncontrolled finger loading this week!": "[Not an exercise] I didn't do uncontrolled finger loading this week!",
+"i followed miguel's climbing guidelines this week": "[Not an exercise] I followed Miguel's climbing guidelines this week",
+"incline bench press": "Bench Press (Incline)",
+"inverted ring rows": "Inverted Ring Rows",
+"journaling / reflection": "Journaling / Reflection",
+"journaling / reflection new prompts": "Journaling / Reflection",
+"lat pullovers": "Lat Pullovers (Dumbbell)",
+"lateral raise": "Lateral Raises",
+"lateral raises": "Lateral Raises",
+"laying one-leg hip thrusts": "Single-Leg Hip Thrusts",
+"lifting guidelines": "[Not an exercise] Lifting Guidelines",
+"limit bouldering: commercial set": "Limit Bouldering (Commercial Set)",
+"limit boulders: board projecting": "Board Projecting",
+"lock offs": "Lock-Offs",
+"maintenance 4×4": "4×4s",
+"make-ups -- hand cordo and narrow box": "Make-Ups (Hand Cordo)",
+"makeups: (1) hand cordo make-ups (2) narrow-wide shoulder makeups": "Make-Ups (Hand Cordo)",
+"max hangs (10s on/2min off)": "Max Hangs",
+"max hangs (7s on/53 s off)": "Max Hangs",
+"max hangs (8/10 effort)": "Max Hangs (Sloper)",
+"meet with jasper": "[Not an exercise] Meet with Jasper",
+"moonboard mileage (v4 benchmarks)": "Board Mileage",
+"moonboard mileage (v4/5 benchmarks)": "Board Mileage",
+"moonboard mini-links": "Moonboard Mini-Links",
+"moonboard projecting": "Board Projecting",
+"non-board mileage": "Commercial Set Mileage",
+"nutrition quick log": "[Not an exercise] Nutrition Quick Log",
+"one mock round": "Comp Sim",
+"optional journaling / reflection": "Journaling / Reflection",
+"outdoor bouldering": "Outdoor Climbing",
+"outdoor climbing": "Outdoor Climbing",
+"pain response": "[Not an exercise] Pain Response",
+"pinch block pick-ups (7/10 effort)": "Block Lifts (Pinch)",
+"pinch block pick-ups (9/10 effort)": "Block Lifts (Pinch)",
+"power pull-up session-ender": "Jump Pull-Ups",
+"pull-ups (70% intensity, adding or reducing weight as needed)": "Pull-Ups",
+"pulse fingerboard warmup": "Fingerboard Warmup (Pulses)",
+"push up session-ender": "Push-Ups",
+"push ups": "Push-Ups",
+"pushups": "Push-Ups",
+"pushups to failure": "Push-Ups",
+"quick boulder circuit": "Comp Sim",
+"quick tension drill": "Tension Drill",
+"reintro to harder board climbing": "Board Mileage",
+"rings progression": "Rings Progression",
+"rosebloc am session": "[Not an exercise] Rosebloc AM session",
+"rosebloc pm session": "[Not an exercise] Rosebloc PM Session",
+"ryan's typical warmup": "[Bundle] Ryan's Typical Warmup",
+"ryan's usual core (with one or two tweaks)": "[Bundle] Ryan's Usual Core",
+"seated external rotation": "Seated External Rotation",
+"shake #1": "[Not an exercise] Shake #1",
+"shake #2": "[Not an exercise] Shake #2",
+"shoulder press": "Shoulder Press",
+"single-move repeats": "Single-Move Repeats",
+"slab every day": "Slab Practice",
+"slab practice": "Slab Practice",
+"sloper max hangs": "Max Hangs (Sloper)",
+"spray wall 2-movers": "Spray Wall Power Problems",
+"spray wall 4-movers": "Spray Wall Power Problems",
+"spray wall projects": "Spray Wall Projects",
+"standard bench press": "Bench Press",
+"strength and conditioning": "[Bundle] Strength and Conditioning",
+"strength and conditioning #2": "[Bundle] Strength and Conditioning",
+"strength and conditioning (80%)": "[Bundle] Strength and Conditioning",
+"taped 1": "[Not an exercise] Taped 1",
+"taped 2": "[Not an exercise] Taped 2",
+"tbd": "[Not an exercise] TBD",
+"unweighted power pull-ups": "Power Pull-Ups (Bodyweight)",
+"unweighted pull-ups (70% intensity, adding or reducing weight as needed)": "Pull-Ups",
+"upper body makeups (hand cordo and awkward-range makeups)": "Make-Ups (Hand Cordo)",
+"upper body makeups (tension projects and awkward-range makeups)": "Make-Ups (Upper Body Strength)",
+"upper body makeups - (1) open hand and (2) shoulder style": "Make-Ups (Upper Body Strength)",
+"upper body makeups - active open-hand strength": "Make-Ups (Upper Body Strength)",
+"upper body makeups - open hand and shoulder style": "Make-Ups (Upper Body Strength)",
+"upper body makeups -- open hand and shoulder style": "Make-Ups (Upper Body Strength)",
+"v5 mileage": "Commercial Set Mileage",
+"vacuum 1 - seated external rotation": "Seated External Rotation",
+"vacuum 2 - weighted pancake": "Weighted Pancake",
+"vacuum 3 - hip flexor lift-overs": "Hip Flexor Lift-Overs",
+"video review": "Video Review",
+"video review - optional but fun": "Video Review",
+"video review new notes": "Video Review",
+"volume check": "[Not an exercise] Volume Check",
+"warmup": "[Bundle] Warmup + approved climbing",
+"warmup + miguel-approved climbing": "[Bundle] Warmup + approved climbing",
+"weighted chin-ups (60-70% intensity)": "Weighted Chin-Ups",
+"weighted pull-ups": "Weighted Pull-Ups",
+"weighted pull-ups (60% intensity)": "Weighted Pull-Ups",
+"weighted pull-ups (60-70% intensity)": "Weighted Pull-Ups",
+"weighted pull-ups (7/10 rpe)": "Weighted Pull-Ups",
+"weighted pull-ups (80% intensity)": "Weighted Pull-Ups",
+"weighted pull-ups (80-90% intensity)": "Weighted Pull-Ups",
+"weighted pull-ups (9/10 rpe)": "Weighted Pull-Ups",
+"weighted pull-ups - high intensity": "Weighted Pull-Ups",
+"weighted pull-ups 7/10 effort": "Weighted Pull-Ups",
+"wrist curls": "Wrist Curls",
+"wrist curls and reverse wrist curls warmup": "Wrist Curls"
+},
+"drafts": {
+"fingerboard warmup": {
+"title": "Fingerboard Warmup",
+"sets": "18 hangs, 10 s on / 20 s off",
+"description": "You'll do this every time you climb, to warm your fingers up across every grip. 10-second hangs with 20-second rests, in this order:\n1. 5 sets 3-finger drag\n2. 5 sets open hand\n3. 2 sets index-middle\n4. 2 sets middle-ring\n5. 4 sets half crimp\n\nStart at about 4/10 with your feet on the ground and build to about 7/10: lift your feet, then add pull-ups during the hangs as you get warmer. Rest between grips as long as you need to feel good going into the next one. A small pump is okay. Then go to your usual on-the-wall warmup.\n\nDon't start with your feet off, and don't rush the grip changes.",
+"cues": "10 on / 20 off. Drag 5, open 5, index-middle 2, middle-ring 2, half crimp 4. Build from 4/10 to 7/10.",
+"demo": "https://drive.google.com/file/d/1IzGf2B1h7f1sU4c2Alli5TImdwb5wPBO/view"
+},
+"fingerboard warmup (pulses)": {
+"title": "Fingerboard Warmup (Pulses)",
+"sets": "18 sets of 10 pulses, 20 s rest between sets",
+"description": "A pulse is a quick hang: your feet come off the ground and go straight back down. Do 10 per set with 20 seconds rest. Start each grip with your feet on the ground and lift them as you get warmer. Where you can, add partial or full pull-ups during the hangs.\n1. 5 sets 3-finger drag\n2. 5 sets open hand\n3. 2 sets index-middle\n4. 2 sets middle-ring\n5. 4 sets half crimp\n\nRest between grips as long as you need, then go to your on-the-wall warmup.",
+"cues": "10 pulses a set, 20 s rest, drag → open → pairs → half crimp.",
+"demo": "https://drive.google.com/file/d/1IzGf2B1h7f1sU4c2Alli5TImdwb5wPBO/view"
+},
+"repeaters": {
+"title": "Repeaters",
+"sets": "3 sets x 10 hangs (7 s on / 3 s off), 7/10, 2 min rest",
+"description": "Builds finger endurance and capacity. Half crimp on a 25-30 mm edge. Hang 7 seconds, rest 3, ten times in a row. That's one set. Rest 2 minutes between sets.\n\nThe whole set should feel like 7/10, not each hang.",
+"cues": "7 on / 3 off x 10, half crimp, whole set at 7/10.",
+"demo": ""
+},
+"max hangs": {
+"title": "Max Hangs",
+"sets": "4 x 10 s hangs, 8-9/10, 2 min rest",
+"description": "Builds top-end finger strength. Use a 20 mm or 30 mm edge and the grip that feels most comfortable, then stay on that edge for a few weeks so we can track your load. Add weight so each hang is very hard but safe: at 10 seconds you should feel you could have held on for 1-2 more.\n\nLog the edge, grip and added weight.",
+"cues": "Same edge as last time, 10 s, 1-2 s left in the tank, note the weight.",
+"demo": ""
+},
+"max hangs (sloper)": {
+"title": "Max Hangs (Sloper)",
+"sets": "3 x 10 s hangs (after warmup sets), 8-9/10, 2 min rest",
+"description": "Builds overall finger strength at lower risk to your finger joints and pulleys, and it's a good fit when the board already gives you plenty of crimping. Use the Beastmaker 35° or 45° slopers; try both and pick the one that works your fingers and forearms more. Expect the first session to take some edge and weight discovery.\n\nActively flex your fingers down into the sloper. Add weight so it's very hard but you're not at risk of slipping off: at 10 seconds you could have held 1-2 more.\n\nLog the sloper and added weight.",
+"cues": "Flex fingers into the sloper, 10 s, 1-2 s left.",
+"demo": ""
+},
+"block lifts (half crimp)": {
+"title": "Block Lifts (Half Crimp)",
+"sets": "3 x 8 per side, 7/10, 1 min rest",
+"description": "Builds finger strength in a controlled, joint-friendly position. Stand over the block with the weight between your legs. Hold a 15 or 20 mm edge in a strict half crimp: middle joint at 90°, the last joint engaged but not bent back. With a straight arm, deadlift the weight off the ground.\n\nFirst session: find the most you can hold for one full second, then work at 70% of it. Add weight only when your working weight feels easier than 7/10. It's not a PR every session.\n\nDon't let the crimp collapse, and don't chase weight. Log weight and effort.",
+"cues": "Strict half crimp, straight arm, 7/10, note the weight.",
+"demo": ""
+},
+"block lifts (claw)": {
+"title": "Block Lifts (Claw)",
+"sets": "3 x 8, 7/10",
+"description": "✏️ Suggested how-to (needs your call). Your current note describes a half crimp on a 10-20 mm block, which is the same as Block Lifts (Half Crimp). If that's what you meant, these merge. If claw means something different, here's a version to edit:\n\nSame setup as Half Crimp block lifts, on a 10-20 mm edge, but with your fingertips pulled in tight so all your finger joints are bent and nothing is open. With a straight arm, lift the weight off the ground. Add or subtract weight to hit 7/10, but form comes first: your grip must never open up or melt. Log the weight.",
+"cues": "Fingers pulled in, grip never opens, 7/10.",
+"demo": "Your plans have 6 images attached to this exercise, for example https://mhpjmofctkxxjbjjcvwt.supabase.co/storage/v1/object/public/exercise-images/f1p7asw-1778187950767.png (used 8 times). I couldn't open them from here, so check they match the how-to."
+},
+"block lifts (pinch)": {
+"title": "Block Lifts (Pinch)",
+"sets": "3 x 8, 7/10 (Base) or 9/10 (Strength)",
+"description": "Builds pinch and thumb strength. Use the tension block. Stand over it with the weight between your legs. Pinch the block and, with a straight arm pointed between your legs, deadlift it off the ground.\n\nUse only the pad at the tip of your thumb, so the creases of your thumb don't help the lift. Log the weight.",
+"cues": "Straight arm, thumb tip only, note the weight.",
+"demo": ""
+},
+"wrist curls": {
+"title": "Wrist Curls",
+"sets": "3 x 10 per side, hard by rep 10, 2 min rest",
+"description": "Fends off the tendinitis that comes with a strength block. Isolate your wrists: these are wrist curls, not finger curls. The 10th rep should be hard to finish. Log the weight.\n\nWarmup version: alternate standard and reverse wrist curls, 3 x 8-10 at 7/10, not to failure.",
+"cues": "Wrists only, hard by rep 10.",
+"demo": ""
+},
+"finger rehab (climb clinic)": {
+"title": "Finger Rehab (Climb Clinic)",
+"sets": "Per your PT's protocol",
+"description": "Keep up the protocol your physical therapist recommended. On days you do it, it can take the place of block lifts so your fingers aren't trained twice.",
+"cues": "PT protocol; replaces block lifts that day.",
+"demo": ""
+},
+"lock-offs": {
+"title": "Lock-Offs",
+"sets": "2 x 15 s holds at each angle",
+"description": "✏️ Suggested how-to. Your note only gives the dose. A version to edit:\n\nPull up and hold still at each angle for 15 seconds: arms fully locked at the top, elbows at 90°, then elbows at 120° (just below halfway). Keep your shoulders pulled down and back, and don't swing. Rest 2 minutes between rounds.",
+"cues": "Top, 90°, 120°, 15 s each, shoulders down.",
+"demo": ""
+},
+"weighted pull-ups": {
+"title": "Weighted Pull-Ups",
+"sets": "2 x 2, 6-7/10",
+"description": "Builds pulling strength for climbing. Warm up with 2-3 sets, adding weight gradually until you reach today's working weight, then do your working sets with full range of motion.\n\nStay at the effort the plan gives you, raising or lowering the weight to get there. If you can only manage 70% of your known max on a given day, stop and try again after a rest day. Don't go to failure when the plan says maintain, and don't chase a new max every week.\n\nLog weight and effort.",
+"cues": "Warm up into it, hit the plan's effort, note the weight.",
+"demo": ""
+},
+"weighted chin-ups": {
+"title": "Weighted Chin-Ups",
+"sets": "3 x 4, 6-7/10",
+"description": "Keeps your pulling strength with the opposite grip to pull-ups: palms facing you. Not to failure; this is maintaining, not building. Raise or lower the weight to stay at 6-7/10.",
+"cues": "Palms in, 6-7/10, not to failure.",
+"demo": ""
+},
+"pull-ups": {
+"title": "Pull-Ups",
+"sets": "3 x 4, 7/10",
+"description": "Excellent form and controlled descents. Don't kip, but let yourself find a flow in the set. Add or remove weight (or assistance) to keep it at 7/10.",
+"cues": "Great form, controlled down, 7/10.",
+"demo": ""
+},
+"power pull-ups (weighted)": {
+"title": "Power Pull-Ups (Weighted)",
+"sets": "3 x 2",
+"description": "Turns pulling strength into speed. Use half your usual weighted pull-up weight. Same structure, but make every rep as fast and explosive as you can. Control the way down, then explode back up.",
+"cues": "Half your weight, explode up, control down.",
+"demo": ""
+},
+"power pull-ups (bodyweight)": {
+"title": "Power Pull-Ups (Bodyweight)",
+"sets": "2 warmup sets, then 3 x 2",
+"description": "Max pulling speed with no added weight. Do two warmup sets where you build speed. Then pull with max power through the full range. It's fine if this feels like very little.\n\nEngage your back at the top. Lower quickly, but never out of control.",
+"cues": "No weight, max speed, back engaged at the top.",
+"demo": ""
+},
+"jump pull-ups": {
+"title": "Jump Pull-Ups",
+"sets": "3 x 10, end of session",
+"description": "Fast, powerful pulling all the way to your chest. Ideally use a bar you can't reach from the ground. Jump into the pull-up and start pulling the moment you grab the bar, using the jump to get your chest to the bar. Control the way down, drop, and repeat.\n\nIf you can reach the bar from the ground, start with one normal pull-up and use your feet against the ground to start each one after.",
+"cues": "Jump in, pull to chest, control down.",
+"demo": ""
+},
+"lat pullovers (dumbbell)": {
+"title": "Lat Pullovers (Dumbbell)",
+"sets": "3 x 10",
+"description": "Builds lat strength and works your shoulders' internal rotation. Lie on your back on a bench holding dumbbells straight above your chest. Keep your arms straight and lower the weight back until your arms are parallel to the ground. Start around 15 lb.\n\nIf the weight pulls your arms lower than your head, drop it. Don't muscle through. At 4-5 reps, don't go to failure; just go heavier than last block.",
+"cues": "Straight arms, stop at parallel, drop it if it pulls you low.",
+"demo": ""
+},
+"inverted ring rows": {
+"title": "Inverted Ring Rows",
+"sets": "2 x 30 s of reps, 3 min rest",
+"description": "Watch the video, but set your body steeper than the person in it. Do 30 seconds of reps with great form. Don't lean your upper body toward the rings; pull with your arms and back. It's fine if your chest stops short of your hands once you're tired.",
+"cues": "Steeper than the video, 30 s of great reps.",
+"demo": "https://youtu.be/yjjkjhjtXB8?t=22"
+},
+"rings progression": {
+"title": "Rings Progression",
+"sets": "2 x 2",
+"description": "One rep is one cycle through the whole routine in the video. Use a partial false grip, so your palm and wrist take as much of the load as possible instead of the bases of your fingers. Warm up each position with plenty of rest before you pull hard.",
+"cues": "False grip, one rep = the whole routine.",
+"demo": "https://drive.google.com/file/d/1Qe5zAJ0U-S61v3RcYiE44PMxXgZyVJrN/view"
+},
+"bicep curls": {
+"title": "Bicep Curls",
+"sets": "3 x 8, near failure",
+"description": "Pick a weight that makes the 8th rep very hard. A different weight on each side is fine. If anything hurts, go light enough that there's no pain.",
+"cues": "Very hard by 8, pain-free.",
+"demo": ""
+},
+"hammer curls": {
+"title": "Hammer Curls",
+"sets": "2 x 6-8, to failure",
+"description": "✏️ Suggested how-to. Your note only gives the dose. A version to edit:\n\nStand with a dumbbell in each hand, palms facing each other. Keep your elbows pinned to your sides and curl the weights up to your shoulders, then lower slowly. Keep your palms facing each other the whole time and don't swing. Go to failure in the 6-8 range.",
+"cues": "Palms facing in, elbows pinned, no swinging.",
+"demo": ""
+},
+"reverse cable flies": {
+"title": "Reverse Cable Flies",
+"sets": "2 x 5",
+"description": "✏️ Suggested how-to. This only appears inside Alex's shoulder routine. A version to edit:\n\nSet two cables at shoulder height and cross them, so each hand holds the opposite cable. With your arms nearly straight, pull your hands out and back until your arms are in line with your body. Squeeze your shoulder blades together, then return slowly.",
+"cues": "Arms nearly straight, out and back, squeeze, slow return.",
+"demo": ""
+},
+"push-ups": {
+"title": "Push-Ups",
+"sets": "3 x 15, 2 min rest",
+"description": "Balances out all the pulling. Great form, and rest just enough to finish each set. Switch to knee push-ups to finish a set if you need to.",
+"cues": "Great form, knees to finish if needed.",
+"demo": ""
+},
+"bench press": {
+"title": "Bench Press",
+"sets": "3 x 8, near failure, 1-2 min rest",
+"description": "Dumbbells or barbell, your choice. Pick a weight that brings you to failure, or close to it, at 8 reps. If it stresses your elbows, don't lower all the way to your chest: partial reps build the strength you need for full ones. Log the weight.",
+"cues": "Near failure at 8, partial reps if your elbows complain.",
+"demo": ""
+},
+"bench press (incline)": {
+"title": "Bench Press (Incline)",
+"sets": "2 x 4 fast reps, 60% of max",
+"description": "Power version: 60% of your max, 4 FAST reps. In a strength block the plan may give 3 x 8-10 instead.",
+"cues": "60%, 4 fast reps.",
+"demo": ""
+},
+"shoulder press": {
+"title": "Shoulder Press",
+"sets": "3 x 6-8, to failure, 1 min rest",
+"description": "Stand up straight and press the weights straight overhead. To save time, superset with Lateral Raises.",
+"cues": "Stand tall, straight up, to failure.",
+"demo": ""
+},
+"lateral raises": {
+"title": "Lateral Raises",
+"sets": "3 x 10, 1 min rest",
+"description": "Stand straight with the weights at your sides, palms toward your hips. With straight arms, raise them out to the side until they're parallel to the ground (palms face the floor at the top), then lower slowly. No swinging: the weight can start very light. Do these in your Shoulder Press rest to save time.",
+"cues": "Straight arms to parallel, slow down, no swinging.",
+"demo": ""
+},
+"front raises": {
+"title": "Front Raises",
+"sets": "2 x 5",
+"description": "✏️ Suggested how-to. This only appears inside Alex's shoulder routine. A version to edit:\n\nStand with the weights in front of your thighs, palms facing you. With straight arms, raise them in front of you to shoulder height, then lower slowly. Keep your torso still: no leaning back or swinging.",
+"cues": "Straight arms to shoulder height, no swinging.",
+"demo": ""
+},
+"dips": {
+"title": "Dips",
+"sets": "2 x 5, fast reps",
+"description": "✏️ Suggested how-to. Your note says \"FAST reps\" only. A version to edit:\n\nOn parallel bars, start with your arms locked out. Lower under control until your upper arms are about parallel to the floor, with your shoulders no lower than your elbows, then press back up as fast as you can. If they're too hard, put your feet on a box or do bench dips.",
+"cues": "Down to parallel, explode up.",
+"demo": ""
+},
+"dumbbell chest flies": {
+"title": "Dumbbell Chest Flies",
+"sets": "3 x 8-10, to failure, 2 min rest",
+"description": "✏️ Suggested how-to. Your note gives the dose only. A version to edit:\n\nLie on a bench with dumbbells held above your chest, palms facing each other and elbows slightly bent. Open your arms wide until your hands are level with your chest, then squeeze them back together over your chest. Keep the same slight bend in your elbows the whole time.",
+"cues": "Slight elbow bend, open to chest level, squeeze back up.",
+"demo": ""
+},
+"tricep extensions": {
+"title": "Tricep Extensions",
+"sets": "3 x 8-10, to failure",
+"description": "✏️ Suggested how-to. This only appears inside Ishy's S&C. A version to edit:\n\nHold one dumbbell overhead with both hands, arms straight. Keeping your elbows pointing up and close to your head, lower the weight behind your head, then straighten your arms to lift it back up.",
+"cues": "Elbows up and in, lower behind your head, straighten.",
+"demo": ""
+},
+"shoulder shrugs (weighted)": {
+"title": "Shoulder Shrugs (Weighted)",
+"sets": "3 x 8-10",
+"description": "✏️ Suggested how-to. This only appears inside Ishy's S&C. A version to edit:\n\nStand with a heavy dumbbell in each hand, arms straight at your sides. Lift your shoulders straight up toward your ears, pause for a second, then lower slowly. Don't roll your shoulders or bend your elbows.",
+"cues": "Straight up, pause, slow down.",
+"demo": ""
+},
+"seated external rotation": {
+"title": "Seated External Rotation",
+"sets": "3 x 10 per side, failure around rep 10",
+"description": "Strengthens your ability to \"vacuum in\" to the wall and pull out on holds, not just down. Sit with your legs straight. Fold your right leg over your left, foot flat, and turn your chest to the left. Hold a 15 lb dumbbell in your right hand at the side of your face, as if you're about to press it. Keeping your elbow at 90°, lower until your forearm is parallel to the floor, then lift back up. 10 reps, then switch sides.\n\nFailure should come around rep 10 (8-12 is fine). It's tricky to get right, so watch the video. Log the weight.\n\nThis is Vacuum 1 of 3: go straight into Weighted Pancake.",
+"cues": "Elbow at 90°, forearm to parallel and back, failure around 10.",
+"demo": "https://youtu.be/UYsvnlpSLdw?t=603 (used 73 times). A second video appears 7 times: https://youtu.be/hpcUJzHebsE?t=2. Pick one."
+},
+"dumbbell flies (internal + external)": {
+"title": "Dumbbell Flies (Internal + External)",
+"sets": "3 x 6 per side, external, then internal, back to back",
+"description": "✏️ Suggested how-to. Your note says to start with external and superset with internal, but not the position. A version to edit:\n\nLie on your side with your top elbow bent to 90° and tucked against your ribs (a rolled towel under the elbow helps). External: rotate the dumbbell up toward the ceiling, then lower slowly. Internal: roll onto your back slightly, bottom arm bent to 90° with the elbow on the floor, and rotate the dumbbell up across your stomach. Keep your elbow fixed the whole time.",
+"cues": "Elbow tucked at 90°, external then internal, slow.",
+"demo": ""
+},
+"banded internal + external rotation": {
+"title": "Banded Internal + External Rotation",
+"sets": "2 sets per side x 8 reps + 20 s hold, 2 min rest",
+"description": "8 slow, controlled reps. Keep your elbow touching your side the whole time. Step further from the anchor to add load. Do external, then internal, then rest 2 minutes. You'll need a different band for each direction.",
+"cues": "Elbow glued to your side, slow 8, 20 s hold.",
+"demo": ""
+},
+"freestyle mobility": {
+"title": "Freestyle Mobility",
+"sets": "15 min, easy",
+"description": "For recovery and body awareness, not flexibility gains. Set a 15-minute timer, put on music, and move through whatever stretches feel right for your body today. You're not trying to get bendier than usual; feel out what's tight or sore.\n\nLog any stretches or positions that stood out, good or bad.",
+"cues": "15 min, music on, explore what's tight, note anything that stood out.",
+"demo": ""
+},
+"weighted pancake": {
+"title": "Weighted Pancake",
+"sets": "3 x 10",
+"description": "Primes your hamstrings to pull out on footholds and keeps them loose, so your core isn't fighting them on steep climbing. Sit with your legs spread and knees straight, holding a 10-20 lb dumbbell. Lean as far forward as you can, letting the weight pull you down. Press your ankles into the ground to lift back up. 10 reps, then go straight into Hip Flexor Lift-Overs.\n\nThis is Vacuum 2 of 3.",
+"cues": "Legs wide, knees straight, lean with the weight, press your ankles to come up.",
+"demo": "https://youtu.be/UYsvnlpSLdw?t=187"
+},
+"hip flexor lift-overs": {
+"title": "Hip Flexor Lift-Overs",
+"sets": "3 x 10 per side",
+"description": "Strong hip flexors for high feet, so you can walk your feet up instead of cutting and replacing them. Same seat as the pancake, legs a touch closer together. Put an object 3-4 inches tall beside your right ankle. With your hands on either side of your right thigh, lean forward a little and lift the leg over the object and back, without bending your knee or leaning back. 10 reps, then switch sides. If you can't, bring your legs closer together.\n\nThis is Vacuum 3 of 3. Do 1, 2 and 3 back to back, rest 2 minutes, and repeat.",
+"cues": "Straight leg over and back, don't lean back. Rest 2 min, repeat the series.",
+"demo": "https://youtu.be/UYsvnlpSLdw?t=407"
+},
+"pistol squats": {
+"title": "Pistol Squats",
+"sets": "3 x 3 per side",
+"description": "✏️ Suggested how-to. This only appears inside S&C. A version to edit:\n\nStand on one leg with the other leg held straight out in front of you. Sit down as low as you can control, keeping your standing heel on the ground and your knee in line with your toes, then stand back up. To make it easier, squat down to a bench or hold onto something. Weighted version: hold a dumbbell at your chest so 3 reps is near failure.",
+"cues": "Heel down, knee over toes, controlled down, drive up.",
+"demo": ""
+},
+"bulgarian split squats": {
+"title": "Bulgarian Split Squats",
+"sets": "2 x 8 per leg, optional",
+"description": "Rear foot up on a bench, or do them as a lunge, depending on your energy that day. Skip them if you're short on time.",
+"cues": "Bench or lunge, 8 per leg.",
+"demo": ""
+},
+"single-leg hip thrusts": {
+"title": "Single-Leg Hip Thrusts",
+"sets": "3 x 8 per leg",
+"description": "Lie on your back with your knees bent and feet flat. Rest a dumbbell on your waist. Straighten one leg so that foot is in the air in front of you. Drive your hips up until there's no bend at your waist, squeezing your glutes at the top to get the weight a little higher.",
+"cues": "One leg up, hips to straight, squeeze at the top.",
+"demo": ""
+},
+"plank to runner's lunge": {
+"title": "Plank to Runner's Lunge",
+"sets": "30 s",
+"description": "🔍 Suggested how-to: From a high plank, step your right foot up outside your right hand into a deep lunge, then step back to plank. Alternate sides for 30 seconds, keeping your hips low and steady.",
+"cues": "",
+"demo": ""
+},
+"spiderman plank": {
+"title": "Spiderman Plank",
+"sets": "45 s",
+"description": "Hold a push-up position with your hands almost your full wingspan apart and your legs wide for stability.",
+"cues": "",
+"demo": ""
+},
+"hollow body sidewinder": {
+"title": "Hollow Body Sidewinder",
+"sets": "Dose: needs yours",
+"description": "Done in a hollow body hold: your lower back must stay rounded into the floor, never arched.\n\n🔍 Needs your how-to for the sidewinder part. I didn't want to guess this one.",
+"cues": "",
+"demo": ""
+},
+"sit-ups": {
+"title": "Sit-Ups",
+"sets": "3 x 10 (suggested)",
+"description": "🔍 Suggested how-to: Knees bent, feet flat. Explode up as powerfully as you can, then lower under control.",
+"cues": "",
+"demo": ""
+},
+"side plank": {
+"title": "Side Plank",
+"sets": "30 s each side (suggested)",
+"description": "🔍 Suggested how-to: On one forearm, elbow under your shoulder, feet stacked. Lift your hips until your body is a straight line from head to feet. Hold, then switch sides.",
+"cues": "",
+"demo": ""
+},
+"russian twists": {
+"title": "Russian Twists",
+"sets": "3 x 20 (suggested)",
+"description": "🔍 Suggested how-to: Sit with your knees bent and lean back slightly, feet off the floor if you can. Rotate your torso side to side, touching the weight to the floor by each hip. Add weight if you can.",
+"cues": "",
+"demo": ""
+},
+"superman": {
+"title": "Superman",
+"sets": "3 x 10 (suggested)",
+"description": "🔍 Suggested how-to: Lie face down with your arms straight overhead. Lift your arms, chest and legs off the floor at the same time, hold for 2 seconds, then lower.",
+"cues": "",
+"demo": ""
+},
+"commercial set mileage": {
+"title": "Commercial Set Mileage",
+"sets": "~1 hr, 7/10",
+"description": "Builds a big volume of high-quality climbing below your limit. Pick a grade, or pair of grades, that feels like 7/10 today and climb as many as you can. 3 tries max, then move on. Repeats are fine.\n\nTreat every climb like a flash that matters, and judge yourself on how well you climbed, not just whether you sent. If you climbed it poorly, count it as an attempt, not a send. Don't drift into projecting.\n\nLog the grades and how many you climbed.",
+"cues": "7/10 grade, 3 tries max, climb it well or it doesn't count.",
+"demo": ""
+},
+"board mileage": {
+"title": "Board Mileage",
+"sets": "45 min-1 hr, 6-7/10, 2-3 min rest",
+"description": "Builds a big base of quality board climbing below your limit. Start about 70% of your limit (if your limit is V10, start at V6-7). Filter to that grade, sort by ascents and work down the list; it gets harder as you go. Alternate boards each session. Too hard today, drop a grade; too easy, raise it.\n\nDon't drift into limit projecting, and don't rest so little that your quality drops. Log how many boulders and which grades on each board.\n\nStrength-block version: 30-45 min at 8-9/10, harder boulders, 3-5 min rests, no more than 15 min on any one boulder.",
+"cues": "70% of your limit, sort by ascents, 2-3 min rests, alternate boards.",
+"demo": ""
+},
+"commercial set circuit": {
+"title": "Commercial Set Circuit",
+"sets": "1 hr 15 min, 8-9/10",
+"description": "The next step up from base-phase mileage. Climb at 80-90% of your limit, 3 tries max, then move on. This isn't projecting. The whole day can also be done on ropes with the same instructions, with doubles instead of 4×4s.",
+"cues": "80-90% of your limit, 3 tries, then move on.",
+"demo": ""
+},
+"board maintenance": {
+"title": "Board Maintenance",
+"sets": "15 min, 3-5 boulders",
+"description": "Do 3-5 V4s on the Moonboard, or something similar on the Kilter. Rest enough to feel confident you'll send. Sort by ascents and start about 10 boulders down the list. Make it a little harder each week, and don't repeat a boulder unless you fell on it last week.",
+"cues": "3-5 confident sends, a bit harder than last week.",
+"demo": ""
+},
+"outdoor climbing": {
+"title": "Outdoor Climbing",
+"sets": "Log as you go",
+"description": "Log all your outdoor climbing here: what you tried and how long you climbed.",
+"cues": "Log climbs and session length.",
+"demo": "Not needed."
+},
+"limit bouldering (commercial set)": {
+"title": "Limit Bouldering (Commercial Set)",
+"sets": "Up to 1 hr, or until powered out",
+"description": "Three goals:\n1. Climb really hard boulders for the hour, with plenty of rest so every attempt is high quality.\n2. Stay creative about beta. Don't assume yours is right, and while you rest, keep weighing the other options.\n3. Once you're truly confident in your beta, focus on execution and tactics.\n\nClimb on offense, not defense: faster hands and intentional movement where it helps. Log any beta-reading mistakes.",
+"cues": "Rest fully, question your beta, then execute on offense.",
+"demo": ""
+},
+"board projecting": {
+"title": "Board Projecting",
+"sets": "30-45 min, 2 boulders max",
+"description": "Max-effort projecting is the defining strength exercise. Mileage builds your capacity; projecting teaches your body what it can do on one boulder. Choose two very different projects, one trending left and one right, with different hold types. They should be hard enough that you can't send in one session, but maybe the next one or the one after.\n\nPower-block version: 3-5 moves TOTAL, extremely hard and powerful for you. A 3-move link from a bigger project counts.\n\nLog your projects, and send videos so we can talk through them.",
+"cues": "2 projects max, opposite directions, send videos.",
+"demo": ""
+},
+"spray wall projects": {
+"title": "Spray Wall Projects",
+"sets": "1 hr, 2 climbs",
+"description": "Setting for yourself is a great way to progress and to work on your weaknesses. Create 2 hard spray wall climbs of about 8 moves each: very hard, but possible in about 30 minutes. Build in your weaknesses (for example heel hooks, or small footholds in the steep). Take a photo with the holds circled, or a video, so you can find them again.",
+"cues": "2 climbs, ~8 moves, built around your weaknesses.",
+"demo": ""
+},
+"boulder mastery": {
+"title": "Boulder Mastery",
+"sets": "3 boulders x 20 min",
+"description": "Become an expert on a boulder, not just a sender. Pick a boulder just above your flash level and spend 20 minutes on it until you can send it every attempt. Then keep working each section until you can answer: where is the best spot on every foothold and every handhold, and how much momentum does each hand move need?",
+"cues": "Just above flash level, 20 min, every hold and move dialed.",
+"demo": ""
+},
+"flash attempts": {
+"title": "Flash Attempts",
+"sets": "8 boulders or 1 hr, 3-5 min rest",
+"description": "Trains flash reading and execution. Once you're warm, pick 8 boulders you think you can flash if you read and climb them well (2-3 can be ones you've done, as a day flash). 3 tries max each.\n\nTake every attempt seriously. If you fall, keep the flash mindset: \"flash on your 3rd try.\" Log the boulders, across a mix of styles.",
+"cues": "8 flashable boulders, 3 tries max, keep the flash mindset.",
+"demo": ""
+},
+"flash attempts (board)": {
+"title": "Flash Attempts (Board)",
+"sets": "4 boulders x 3 tries, 3-5 min rest",
+"description": "Pick board problems you could flash only if you climb excellently: climb sloppily and you won't, climb great and you might. Give each one 3 rested attempts, then move on. Log the boulders and how you felt.",
+"cues": "Flashable only if you climb great, 3 tries, then move on.",
+"demo": ""
+},
+"comp sim": {
+"title": "Comp Sim",
+"sets": "4 min on / 3 min off",
+"description": "Practices comp timing and decisions. Do either an onsight round or a redpoint round of 10+ boulders, depending on what's available. 4 minutes on each boulder, 3 minutes off.",
+"cues": "4 on / 3 off, onsight or redpoint round.",
+"demo": ""
+},
+"comp-style make-ups": {
+"title": "Comp-Style Make-Ups",
+"sets": "30-45 min",
+"description": "Learn to build boulders in the competition style. Don't worry about grade at first. Comp boulders are TRICKY more than they're purely hard: not many holds, not many moves, and often one question from the start to the zone and another from the zone to the top. They can be jumpy and coordinated, but try other styles too.",
+"cues": "Tricky over hard, few holds, a start-to-zone and a zone-to-top question.",
+"demo": ""
+},
+"make-ups (hand cordo)": {
+"title": "Make-Ups (Hand Cordo)",
+"sets": "30 min",
+"description": "Keeps your coordination sharp, mostly on open-hand and active grips. Make up hand-coordination moves:\n1. Left to right\n2. Right to left\n3. Your choice: straight up, or something more creative\n\nHigh effort is okay, mainly on open-hand grips.",
+"cues": "Left to right, right to left, your choice. Open-hand grips.",
+"demo": ""
+},
+"make-ups (upper body strength)": {
+"title": "Make-Ups (Upper Body Strength)",
+"sets": "45 min-1 hr",
+"description": "Loads your open-hand grips and builds comfort using your whole upper body, so your fingers don't have to do all the work. This takes many weeks. On the spray wall, create a few strength-heavy make-ups of 5-6 moves on big holds that need active open-hand grips (pinches and slopers): one left to right, one right to left, and one of your choice. Your weekly note says which style to focus on: open hand, shoulder style, tension in extreme ranges, or awkward-range moves.",
+"cues": "5-6 moves, big open-hand holds, whole upper body.",
+"demo": ""
+},
+"spray wall power problems": {
+"title": "Spray Wall Power Problems",
+"sets": "3-5 problems, 2 moves (30 min) or 4 moves (20 min)",
+"description": "Pure power. Create 3-5 problems of 2 or 4 moves MAX, at the very top of your limit, where power is THE demand. Long moves to good holds. When in doubt, make the moves even bigger. Take videos so we can review.",
+"cues": "Huge moves to good holds, top of your limit.",
+"demo": ""
+},
+"single-move repeats": {
+"title": "Single-Move Repeats",
+"sets": "20 min, 2-3 moves",
+"description": "Makes very hard moves consistent. On a really hard boulder, stick a move that's hard for you. Rest, then repeat it 2-3 times before switching to another move. Use the repeats to try small changes that make it more reliable.",
+"cues": "Stick it, rest, repeat 2-3 times, tweak each time.",
+"demo": ""
+},
+"campus 2-movers": {
+"title": "Campus 2-Movers",
+"sets": "30 min, 3 boulders",
+"description": "Pure power and coordination. Invent campus boulders that are only 2 moves long: one that starts with a left-hand move, one that starts with a right, and a jump start (take one hold from the ground, then jump to latch the second). They should feel really hard and take some learning, but be possible in one session. Send videos of attempts and sends.",
+"cues": "2 moves: left start, right start, jump start.",
+"demo": ""
+},
+"campus components": {
+"title": "Campus Components",
+"sets": "20-30 min, 2 parts, rest 45 s after a success, 1-1.5 min after a fail",
+"description": "The pieces of campusing that we'll join into one exercise over the coming weeks.\n\nPart 1, jump and catches (10-15 min): pick two holds to jump to and latch with both hands. If you stick it, make up a new one. If you don't, try up to three times. Be ambitious: you're stronger than you think.\n\nPart 2 is in your weekly note (for example campus taps).",
+"cues": "Jump and latch, 3 tries, ambitious holds.",
+"demo": ""
+},
+"campus make-ups": {
+"title": "Campus Make-Ups",
+"sets": "20 min, 2 boulders",
+"description": "On the Moonboard or another steep wall, make up two campus boulders of 3 moves each with NO crimping: pinches and open-hand holds only. The moves can be any size. One should start with a jump, so you practice latching holds quickly. In the first session, try the moves to find the difficulty and save the real working session for next week.",
+"cues": "3 moves, no crimps, one jump start.",
+"demo": "Your plans have one image attached: https://mhpjmofctkxxjbjjcvwt.supabase.co/storage/v1/object/public/exercise-images/ttnxhsy-1778187963066.png"
+},
+"4×4s": {
+"title": "4×4s",
+"sets": "4 boulders x 4 laps, 7/10",
+"description": "Builds power endurance: a bigger bank of energy for comps. Climb 4 boulders, 4 laps each in a row (16 laps in all). The whole set of 4 laps should feel like 7/10, not 4 laps on a 7/10 boulder. It's not to the death: you should always have about one more lap in you when a set ends.",
+"cues": "4 laps x 4 boulders, one lap left in the tank.",
+"demo": ""
+},
+"capacity intervals": {
+"title": "Capacity Intervals",
+"sets": "2 x 8 min, 7/10, 8 min rest",
+"description": "Builds capacity and execution under light fatigue. On one boulder, do as many laps as you can in 8 minutes. Rest 8 minutes, then do the next boulder. You should be huffing, but not gripped. If you can't do it at least twice, it's too hard; if you easily do it more than 4 times, it's too easy. If the boulders don't allow it, do a 4×4 instead.",
+"cues": "8 min, max laps, huffing not gripped, 2-4 laps.",
+"demo": ""
+},
+"boulder emom": {
+"title": "Boulder EMOM",
+"sets": "10-15 min, one boulder every minute",
+"description": "Every minute, climb a boulder. Whatever time is left in that minute is your rest and your time to pick the next one. If you fall, rest 2 minutes and carry on. Use the rest well with big, deep breaths. The first session is about finding the right level; next time, start two boulders further down the list. Log the boulders.",
+"cues": "One a minute, breathe deep in the gaps.",
+"demo": ""
+},
+"moonboard mini-links": {
+"title": "Moonboard Mini-Links",
+"sets": "3 boulders x 10-15 min",
+"description": "Keeps your top-end strength while you link hard moves. On a really hard boulder, pick a 2-3 move section that's a project on its own. Sending that link is the goal, not the full problem. You can make different links on the same boulder in different sessions, and over time piece them into bigger projects. Log the links you made.",
+"cues": "One 2-3 move link per boulder, log it.",
+"demo": ""
+},
+"arc training": {
+"title": "ARC Training",
+"sets": "2 x 20-30 min of continuous climbing, ~140 BPM, 5-10 min rest between sets",
+"description": "ARC builds your aerobic base: more blood flow to your forearms, better recovery while you climb, and less over-gripping. Low intensity, lots of time on the wall. Perfect for a base phase in sport climbing.\n\nHow to: Climb without stopping on terrain well below your limit, several grades under your onsight. Traverse, lap easy routes and downclimb them, or do easy boulders back to back. Vertical to slightly overhanging walls work best. Keep moving: don't park at a no-hands rest.\n\nEffort: Keep your heart rate around 140 BPM. A light pump is fine, but it should stay steady, so the last minute feels like the first. If the pump keeps building, ease off with bigger holds or a less steep wall. If you feel nothing at all, skip the best holds or go a little steeper. You should be able to breathe steadily and talk.\n\nCues: Grip only as hard as each hold needs. Use the time to practice smooth, quiet movement.\n\nProgression: Add time before difficulty. Build from 2 x 20 min to 3 x 30 min over about 6 weeks, twice a week.\n\nCan't stay on the wall that long? Do 5 min on / 3 min off x 3, or 2 min on / 1 min off.\n\nCommon mistakes: Getting pumped (that's power endurance, not ARC). Climbing so easy it's effortless. Over-gripping.\n\nLog: Total time on the wall and the terrain or grade.",
+"cues": "Keep moving, ~140 BPM, steady light pump, grip only as hard as you need.",
+"demo": ""
+},
+"20-move power endurance circuit": {
+"title": "20-Move Power Endurance Circuit",
+"sets": "One 20-move circuit, 🔍 3-4 attempts, full rest between (suggested)",
+"description": "Craft a 20-move circuit that is very hard to complete. The goal is to push the ceiling of what hard moves you can do before you get too pumped to continue.",
+"cues": "20 hard moves, push the ceiling before the pump.",
+"demo": ""
+},
+"40-move circuit": {
+"title": "40-Move Circuit",
+"sets": "One 40-move circuit, 🔍 2-3 attempts, full rest between (suggested)",
+"description": "Can you stay on the wall for 40 moves? A very high intensity, high volume approach to endurance training, and not that common when you can just train on a rope.",
+"cues": "40 moves without coming off.",
+"demo": ""
+},
+"route circuit": {
+"title": "Route Circuit",
+"sets": "1 route every 5-10 min, 1.5 hr",
+"description": "Pick a level you're quite certain you can top, or nearly top. Every climb should be a good fight. If you're falling too early, drop the level.",
+"cues": "One route every 5-10 min, a good fight each time, drop the level if you fall early.",
+"demo": ""
+},
+"maurice's 9-minute drill": {
+"title": "Maurice's 9-Minute Drill",
+"sets": "3 x 9 min on the wall, ~140 BPM, rest until fully fresh and calm",
+"description": "Climb for 9 minutes with your heart rate around 140 BPM, then rest until you're totally fresh and calm. Repeat 3 times. Push the level week to week, as long as your heart rate allows the jump. This one is about raising the floor, not pushing the ceiling.",
+"cues": "9 min at ~140 BPM, full rest, 3 rounds, raise the level when your heart rate allows.",
+"demo": ""
+},
+"slab practice": {
+"title": "Slab Practice",
+"sets": "1 hr",
+"description": "Better footwork and more belief in your positions. Slab builds skill without much fatigue. Climb only slab for the session, and cover every type: volume walking, crimpy power slab, cordo slab. If there aren't hard enough slabs, make up \"situations\" instead of full boulders: get around a volume, or stand on a volume with no hands. When a position feels hard, good: build belief that it's possible, especially with no hands.",
+"cues": "All slab, all styles, make up situations if needed.",
+"demo": ""
+},
+"hip-focused bouldering": {
+"title": "Hip-Focused Bouldering",
+"sets": "30-45 min",
+"description": "Boulder at a lower angle (25° at the steepest) and pay attention to the path of your hips. What does each move ask of them? How does moving your hips in or out help or hurt?",
+"cues": "Lower angle, watch your hip trajectory.",
+"demo": ""
+},
+"tension drill": {
+"title": "Tension Drill",
+"sets": "20 min",
+"description": "Be a curious student of tension. Pick a tense foot position: a bad foot in the steep, a tenuous toe hook, a squeeze bicycle, tweezer feet, or a big sloper foot. Pull on using whatever handholds make it easiest, then do 3-5 hand moves toward your feet and 3-5 away from them: comfortable, scrunched, extended. Log anything you learn about how your feet react to each hand move.",
+"cues": "One tense foot, hands in then out, notice what changes.",
+"demo": ""
+},
+"journaling / reflection": {
+"title": "Journaling / Reflection",
+"sets": "5 min",
+"description": "Gets you clear on what you want from training, and keeps any one comp or climb in perspective. Set a 5-minute timer and write, or talk into a voice memo. It's fine to combine with mobility. Rambly or jokey is fine; no one else will hear it.\n\nThis week's prompts are in your note. If there are none: What do you want out of training? Out of the upcoming season? Why do you climb? How can you prepare so one comp doesn't have too much power over you?",
+"cues": "5 min, write or voice memo, this week's prompts in the note.",
+"demo": "Not needed."
+},
+"video review": {
+"title": "Video Review",
+"sets": "10 min, weekly",
+"description": "Learn to read and execute by watching good climbing. Watch any boulder or climber you like and write down 3 specific things they did well. Keep a running note on your phone to bring to sessions.\n\nComp version (when your note says so): watch a semifinal as if it's your round. Pause before the first competitor, predict the beta and a backup, then check your reading. Note 3 things done well and 3 done poorly.",
+"cues": "Watch, write 3 things done well. Comp weeks: predict the beta first.",
+"demo": "Not needed."
+}
+}
+}
