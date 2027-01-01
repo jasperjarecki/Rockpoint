@@ -479,6 +479,41 @@ function ScrollGatedGotIt({ onGotIt, color, previewMode }) {
   );
 }
 
+// v51: an unread plan overview is the only thing the athlete sees. The rest
+// of the app doesn't render until they scroll to the end and tap Got it.
+// In the coach's preview it sits in the page (not over the whole screen) so
+// "Back to coach view" stays reachable, and Got it only hides it locally.
+function OverviewGate({ plan, previewMode, onGotIt }) {
+  const created = fmtOverviewCreated(plan);
+  const shell = previewMode
+    ? { minHeight: "100vh", background: C.black }
+    : { position: "fixed", inset: 0, zIndex: 10000, background: C.black, overflowY: "auto", WebkitOverflowScrolling: "touch" };
+  return (
+    <div style={shell}>
+      <div style={{ background: C.gray, borderBottom: `1px solid ${C.border}`, padding: "0 20px", height: 56, paddingTop: previewMode ? 0 : "env(safe-area-inset-top, 0px)", display: "flex", alignItems: "center" }}>
+        <div style={{ ...bebas, fontSize: 20, letterSpacing: 2, color: C.white }}>ROCK POINT <span style={{ color: C.orange }}>COACHING</span></div>
+      </div>
+      <div style={{ maxWidth: 700, margin: "0 auto", padding: "20px 16px 40px" }}>
+        <div style={{ background: C.gray, border: `1.5px solid ${C.orange}`, borderRadius: 10, overflow: "hidden" }}>
+          {plan.blockImageUrl && (
+            <img src={plan.blockImageUrl} alt="Plan overview"
+              style={{ width: "100%", maxHeight: 240, objectFit: "cover", objectPosition: `center ${plan.blockImageFocus || "center"}`, display: "block" }} />
+          )}
+          <div style={{ padding: "16px 16px 18px" }}>
+            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 10, marginBottom: 4 }}>
+              <span style={{ ...bebas, fontSize: 22, letterSpacing: 1, color: C.white }}>📋 Plan Overview</span>
+              {created && <span style={{ ...mono, fontSize: 10, color: C.muted, whiteSpace: "nowrap" }}>Created {created}</span>}
+            </div>
+            <div style={{ ...mono, fontSize: 12, fontWeight: 700, color: C.orange, lineHeight: 1.5, marginBottom: 12 }}>Must read! Read your whole plan overview, then tap Got it to open your plan.</div>
+            {plan.blockNotes && <div style={{ fontSize: 15, color: C.white, lineHeight: 1.65 }}>{renderMarkdown(plan.blockNotes, C.white)}</div>}
+            <ScrollGatedGotIt color={C.orange} previewMode={previewMode} onGotIt={onGotIt} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Coach-side receipt line
 function ReadReceipt({ status, name }) {
   if (!status) return null;
@@ -5460,6 +5495,11 @@ function AthleteView({ messages, onOpenMessages, athlete, plan: rawPlan, progres
       });
   }, [athlete?.id, athlete?.is_dev]);
 
+
+  // v51: unread overview blocks everything else until read.
+  if (!showNoPlanScreen && isOverviewNew && (plan?.blockNotes || plan?.blockImageUrl)) {
+    return <OverviewGate plan={plan} previewMode={previewMode} onGotIt={() => { markOverviewSeen(); window.scrollTo(0, 0); }} />;
+  }
 
   return showNoPlanScreen ? (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: C.black }}>
